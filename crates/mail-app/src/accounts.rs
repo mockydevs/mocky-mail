@@ -123,18 +123,26 @@ async fn sign_in(
             stored_secret: crate::credentials::ANDROID_GOOGLE.to_owned(),
         });
     }
-    let opener = Arc::clone(&ctx.host);
-    let tokens = mail_auth::authorize_keeping(provider, typed, keep, move |url| {
-        // Opening links works on every platform, Android included.
-        match opener.open_url(url) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("couldn't open the browser for sign-in: {error}");
-                false
+    let grant = mail_auth::Grant::Mail {
+        keep: keep.to_vec(),
+    };
+    let tokens = if let Some(done) = ctx.host.browser_sign_in(provider, grant, typed).await {
+        // The host sent the browser to the provider itself (the server).
+        done?
+    } else {
+        let opener = Arc::clone(&ctx.host);
+        mail_auth::authorize_keeping(provider, typed, keep, move |url| {
+            // Opening links works on every platform, Android included.
+            match opener.open_url(url) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("couldn't open the browser for sign-in: {error}");
+                    false
+                }
             }
-        }
-    })
-    .await?;
+        })
+        .await?
+    };
     let email = chosen_address(typed, tokens.granted_email.as_deref())?;
     let refresh_token = tokens.refresh_token.clone().ok_or_else(|| {
         AppError::new(

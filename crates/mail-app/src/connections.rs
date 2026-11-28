@@ -194,20 +194,31 @@ pub async fn connect_calendar_and_contacts(ctx: &Ctx, account_id: String) -> App
     {
         return connect_android_google(ctx, state, &account).await;
     }
-    let opener = Arc::clone(&ctx.host);
-    let tokens =
-        mail_auth::authorize_calendar_and_contacts(
+    let hosted = ctx
+        .host
+        .browser_sign_in(
             provider,
+            mail_auth::Grant::CalendarAndContacts,
             &account.email,
-            move |url| match opener.open_url(url) {
-                Ok(()) => true,
-                Err(error) => {
-                    eprintln!("couldn't open the browser to connect: {error}");
-                    false
-                }
-            },
         )
-        .await
+        .await;
+    let tokens =
+        if let Some(done) = hosted {
+            // The host sent the browser to the provider itself (the server).
+            done
+        } else {
+            let opener = Arc::clone(&ctx.host);
+            mail_auth::authorize_calendar_and_contacts(provider, &account.email, move |url| {
+                match opener.open_url(url) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!("couldn't open the browser to connect: {error}");
+                        false
+                    }
+                }
+            })
+            .await
+        }
         .map_err(|e| connect_error(provider, e))?;
     if let Some(granted) = tokens.granted_email.as_deref()
         && !granted.eq_ignore_ascii_case(&account.email)
