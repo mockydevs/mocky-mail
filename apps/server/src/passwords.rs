@@ -1,0 +1,105 @@
+//! Password hashing with Argon2id (PHC strings), off the async threads.
+
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{Algorithm, Argon2, Params, Version};
+
+use crate::crypto::random;
+
+/// Shortest password accepted.
+pub const MIN_LEN: usize = 10;
+/// Longest password accepted (hashing very long input costs time).
+pub const MAX_LEN: usize = 1024;
+
+/// Why a password can't be used, in words for the person.
+///
+/// # Errors
+/// The reason, when it is too short or too long.
+pub fn check_new(password: &str) -> Result<(), &'static str> {
+    let chars = password.chars().count();
+    if chars < MIN_LEN {
+        return Err("Use at least 10 characters for your password.");
+    }
+    if password.len() > MAX_LEN {
+        return Err("That password is too long.");
+    }
+    Ok(())
+}
+
+fn hasher(memory_kib: u32) -> Result<Argon2<'static>, String> {
+    let params = Params::new(memory_kib.max(8), 2, 1, None).map_err(|e| e.to_string())?;
+    Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
+}
+
+/// Hash a password (blocking; call from `spawn_blocking`).
+///
+/// # Errors
+/// When there is no randomness for the salt.
+pub fn hash(password: &str, memory_kib: u32) -> Result<String, String> {
+    let salt_bytes = random::<16>().map_err(|e| e.to_string())?;
+    let salt = SaltString::encode_b64(&salt_bytes).map_err(|e| e.to_string())?;
+    hasher(memory_kib)?
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Whether `password` matches `stored` (blocking). The parameters come from
+/// the stored hash, so raising the cost later still verifies old hashes.
+#[must_use]
+pub fn verify(password: &str, stored: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Hash on a blocking thread.
+///
+/// # Errors
+/// As [`hash`].
+pub async fn hash_async(password: String, memory_kib: u32) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || hash(&password, memory_kib))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Verify on a blocking thread. With no stored hash (no such user) a
+/// dummy hash is checked, so the answer takes as long either way.
+pub async fn verify_async(password: String, stored: Option<String>, memory_kib: u32) -> bool {
+    tokio::task::spawn_blocking(move || {
+        if let Some(stored) = stored {
+            return verify(&password, &stored);
+        }
+        if let Ok(dummy) = hash("not the password", memory_kib) {
+            let _ = verify(&password, &dummy);
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_verify_and_differ() {
+        let one = hash("correct horse battery", 64).unwrap();
+        let two = hash("correct horse battery", 64).unwrap();
+        assert!(one.starts_with("$argon2id$v=19$m=64,t=2,p=1$"));
+        assert_ne!(one, two);
+        assert!(verify("correct horse battery", &one));
+        assert!(!verify("correct horse batterY", &one));
+        assert!(!verify("anything", "not a hash"));
+    }
+
+    #[test]
+    fn new_passwords_have_a_minimum_length() {
+        assert!(check_new("short").is_err());
+        assert!(check_new("long enough!").is_ok());
+        assert!(check_new(&"x".repeat(MAX_LEN + 1)).is_err());
+    }
+}

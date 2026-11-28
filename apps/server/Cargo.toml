@@ -1,0 +1,52 @@
+[package]
+name = "mocky-mail-server"
+version = "0.11.0"
+description = "Mocky Mail in the browser: a web server running the same application layer as the desktop app, one per user, behind accounts of its own."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mocky-mail-server"
+path = "src/main.rs"
+
+[lib]
+name = "mocky_mail_server"
+path = "src/lib.rs"
+
+[dependencies]
+mail-app = { version = "0.1.0", path = "../../crates/mail-app" }
+mail-auth = { version = "0.1.0", path = "../../crates/mail-auth" }
+mail-core = { version = "0.1.0", path = "../../crates/mail-core" }
+mail-sync = { version = "0.1.0", path = "../../crates/mail-sync" }
+async-trait = "0.1.92"
+# Password hashing (MIT/Apache-2.0): Argon2id.
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash"] }
+# HTTP server (MIT): routes, JSON, WebSocket, multipart uploads.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "multipart", "original-uri"] }
+base64 = "0.23.1"
+futures = "0.3.34"
+# TOTP enrolment as a QR code (MIT/Apache-2.0), SVG only.
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+# AES-256-GCM, HMAC and randomness, as mail-app already uses (ISC-style).
+ring = "0.17.14"
+# The server's own database: users, sessions, invites (MIT).
+rusqlite = { version = "0.42.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util"] }
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+tower = { version = "0.5.3", default-features = false }
+# Static files, compression and headers (MIT).
+tower-http = { version = "0.6.11", default-features = false, features = ["fs", "compression-gzip", "set-header"] }
+url = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio-tungstenite = "0.28"
+tower = { version = "0.5.3", features = ["util"] }

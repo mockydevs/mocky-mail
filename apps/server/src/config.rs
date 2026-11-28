@@ -1,0 +1,411 @@
+//! The server's settings: environment variables, optionally on top of a
+//! TOML file given with `--config`. Environment variables win.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use url::Url;
+
+use crate::crypto::MasterKey;
+
+/// Who may make an account here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    /// Anyone who can reach the server.
+    Open,
+    /// Only with an invitation made with `mocky-mail-server invite`.
+    Invite,
+    /// Nobody; existing users only.
+    Closed,
+}
+
+impl Registration {
+    /// As written in the configuration and sent to the interface.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Invite => "invite",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "open" => Ok(Self::Open),
+            "invite" => Ok(Self::Invite),
+            "closed" => Ok(Self::Closed),
+            other => Err(format!(
+                "MOCKY_SERVER_REGISTRATION must be open, invite or closed, not {other:?}"
+            )),
+        }
+    }
+}
+
+/// A Google or Microsoft web client registration.
+#[derive(Debug, Clone, Default)]
+pub struct OAuthClient {
+    /// The client id.
+    pub client_id: String,
+    /// The client secret.
+    pub client_secret: Option<String>,
+}
+
+/// Everything the server is set up with.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Where to listen (`MOCKY_SERVER_BIND`, default `0.0.0.0:8080`).
+    pub bind: SocketAddr,
+    /// The address people open, as the browser sees it
+    /// (`MOCKY_SERVER_PUBLIC_URL`). Origins are checked against it and the
+    /// OAuth redirect address is made from it.
+    pub public_url: Url,
+    /// Users, sessions and every user's mail (`MOCKY_SERVER_DATA`).
+    pub data_dir: PathBuf,
+    /// The web build of the interface (`MOCKY_SERVER_WEB_DIR`).
+    pub web_dir: PathBuf,
+    /// Wraps every user's data key (`MOCKY_SERVER_MASTER_KEY` or
+    /// `MOCKY_SERVER_MASTER_KEY_FILE`).
+    pub master_key: MasterKey,
+    /// Who may make an account (`MOCKY_SERVER_REGISTRATION`).
+    pub registration: Registration,
+    /// Longest a sign-in lasts, seconds (`MOCKY_SERVER_SESSION_HOURS`).
+    pub session_secs: u64,
+    /// A sign-in unused this long ends, seconds
+    /// (`MOCKY_SERVER_SESSION_IDLE_MINUTES`).
+    pub idle_secs: u64,
+    /// Most accounts (`MOCKY_SERVER_MAX_USERS`).
+    pub max_users: u64,
+    /// A user's mail workers stop after this long with no one signed in
+    /// using them, seconds (`MOCKY_SERVER_STOP_AFTER_HOURS`).
+    pub stop_after_secs: u64,
+    /// Largest upload, bytes (`MOCKY_SERVER_MAX_UPLOAD_MB`; the attachment
+    /// limit by default).
+    pub max_upload_bytes: u64,
+    /// Send `Strict-Transport-Security` (`MOCKY_SERVER_HSTS`; on when the
+    /// public address is https).
+    pub hsts: bool,
+    /// Take the client's address from the last `X-Forwarded-For` entry
+    /// (`MOCKY_SERVER_TRUST_PROXY`), for rate limits behind a reverse proxy.
+    pub trust_proxy: bool,
+    /// Google web client (`MOCKY_MAIL_GOOGLE_CLIENT_ID`/`_SECRET`).
+    pub google: Option<OAuthClient>,
+    /// Microsoft web client (`MOCKY_MAIL_MS_CLIENT_ID`/`_SECRET`).
+    pub microsoft: Option<OAuthClient>,
+    /// Argon2id memory cost, KiB (fixed in production; tests lower it).
+    pub argon2_kib: u32,
+    /// How long `/oauth/start` waits for the sign-in its command starts,
+    /// seconds.
+    pub oauth_wait_secs: u64,
+}
+
+/// The configuration file's keys (all optional).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    bind: Option<String>,
+    public_url: Option<String>,
+    data_dir: Option<PathBuf>,
+    web_dir: Option<PathBuf>,
+    master_key: Option<String>,
+    master_key_file: Option<PathBuf>,
+    registration: Option<String>,
+    session_hours: Option<u64>,
+    session_idle_minutes: Option<u64>,
+    max_users: Option<u64>,
+    stop_after_hours: Option<u64>,
+    max_upload_mb: Option<u64>,
+    hsts: Option<bool>,
+    trust_proxy: Option<bool>,
+    google_client_id: Option<String>,
+    google_client_secret: Option<String>,
+    ms_client_id: Option<String>,
+    ms_client_secret: Option<String>,
+}
+
+/// Argon2id memory cost used in production (OWASP's 19 MiB, 2 passes).
+pub const ARGON2_KIB: u32 = 19 * 1024;
+
+impl Config {
+    /// Read the configuration: `file` (TOML) if given, then the
+    /// environment on top.
+    ///
+    /// # Errors
+    /// A message for the operator: a missing or malformed master key, a
+    /// bad value, an unreadable file.
+    pub fn load(file: Option<&Path>) -> Result<Self, String> {
+        let from_file = match file {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+                toml::from_str::<FileConfig>(&text)
+                    .map_err(|e| format!("{} isn't valid: {e}", path.display()))?
+            }
+            None => FileConfig::default(),
+        };
+        Self::from_sources(&from_file, &|name| std::env::var(name).ok())
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one setting after another")]
+    fn from_sources(
+        file: &FileConfig,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let text = |var: &str, from_file: Option<&String>| {
+            env(var)
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| from_file.cloned())
+        };
+        let number = |var: &str, from_file: Option<u64>, default: u64| -> Result<u64, String> {
+            match env(var).filter(|v| !v.trim().is_empty()) {
+                Some(v) => v
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("{var} must be a whole number")),
+                None => Ok(from_file.unwrap_or(default)),
+            }
+        };
+        let flag = |var: &str, from_file: Option<bool>| -> Result<Option<bool>, String> {
+            match env(var).filter(|v| !v.trim().is_empty()) {
+                Some(v) => match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => Ok(Some(true)),
+                    "0" | "false" | "no" | "off" => Ok(Some(false)),
+                    _ => Err(format!("{var} must be true or false")),
+                },
+                None => Ok(from_file),
+            }
+        };
+
+        let bind = text("MOCKY_SERVER_BIND", file.bind.as_ref())
+            .unwrap_or_else(|| "0.0.0.0:8080".to_owned())
+            .parse::<SocketAddr>()
+            .map_err(|_| "MOCKY_SERVER_BIND must be an address and port, like 0.0.0.0:8080")?;
+        let public_url = text("MOCKY_SERVER_PUBLIC_URL", file.public_url.as_ref())
+            .unwrap_or_else(|| "http://localhost:8080".to_owned());
+        let public_url = Url::parse(public_url.trim())
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+            .ok_or("MOCKY_SERVER_PUBLIC_URL must be an http or https address")?;
+        let data_dir = env("MOCKY_SERVER_DATA")
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| file.data_dir.clone())
+            .unwrap_or_else(|| PathBuf::from("data"));
+        let web_dir = env("MOCKY_SERVER_WEB_DIR")
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| file.web_dir.clone())
+            .unwrap_or_else(|| PathBuf::from("web"));
+
+        let key_text = if let Some(key) = text("MOCKY_SERVER_MASTER_KEY", file.master_key.as_ref())
+        {
+            key
+        } else {
+            let path = env("MOCKY_SERVER_MASTER_KEY_FILE")
+                .filter(|v| !v.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(|| file.master_key_file.clone())
+                .ok_or(
+                    "MOCKY_SERVER_MASTER_KEY is not set. Make one with `mocky-mail-server generate-master-key`, keep a copy somewhere safe, and set it (or MOCKY_SERVER_MASTER_KEY_FILE).",
+                )?;
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("can't read the master key file {}: {e}", path.display()))?
+        };
+        let master_key = MasterKey::from_base64(key_text.trim())?;
+
+        let registration = match text("MOCKY_SERVER_REGISTRATION", file.registration.as_ref()) {
+            Some(mode) => Registration::parse(&mode)?,
+            None => Registration::Invite,
+        };
+        let hours = |h: u64| h.saturating_mul(3600);
+        let session_secs = hours(number(
+            "MOCKY_SERVER_SESSION_HOURS",
+            file.session_hours,
+            24 * 7,
+        )?);
+        let idle_secs = number(
+            "MOCKY_SERVER_SESSION_IDLE_MINUTES",
+            file.session_idle_minutes,
+            8 * 60,
+        )?
+        .saturating_mul(60);
+        if session_secs == 0 || idle_secs == 0 {
+            return Err("session lifetimes must be more than zero".to_owned());
+        }
+        let max_users = number("MOCKY_SERVER_MAX_USERS", file.max_users, 100)?;
+        let stop_after_secs = hours(number(
+            "MOCKY_SERVER_STOP_AFTER_HOURS",
+            file.stop_after_hours,
+            72,
+        )?);
+        let max_upload_bytes = number(
+            "MOCKY_SERVER_MAX_UPLOAD_MB",
+            file.max_upload_mb,
+            mail_app::attachments::MAX_ATTACHMENT_BYTES / (1024 * 1024),
+        )?
+        .saturating_mul(1024 * 1024);
+        let hsts = flag("MOCKY_SERVER_HSTS", file.hsts)?.unwrap_or(public_url.scheme() == "https");
+        let trust_proxy = flag("MOCKY_SERVER_TRUST_PROXY", file.trust_proxy)?.unwrap_or(false);
+
+        let client = |id_var: &str,
+                      id_file: Option<&String>,
+                      secret_var: &str,
+                      secret_file: Option<&String>| {
+            text(id_var, id_file).map(|client_id| OAuthClient {
+                client_id: client_id.trim().to_owned(),
+                client_secret: text(secret_var, secret_file).map(|s| s.trim().to_owned()),
+            })
+        };
+        let google = client(
+            "MOCKY_MAIL_GOOGLE_CLIENT_ID",
+            file.google_client_id.as_ref(),
+            "MOCKY_MAIL_GOOGLE_CLIENT_SECRET",
+            file.google_client_secret.as_ref(),
+        );
+        let microsoft = client(
+            "MOCKY_MAIL_MS_CLIENT_ID",
+            file.ms_client_id.as_ref(),
+            "MOCKY_MAIL_MS_CLIENT_SECRET",
+            file.ms_client_secret.as_ref(),
+        );
+
+        Ok(Self {
+            bind,
+            public_url,
+            data_dir,
+            web_dir,
+            master_key,
+            registration,
+            session_secs,
+            idle_secs,
+            max_users,
+            stop_after_secs,
+            max_upload_bytes,
+            hsts,
+            trust_proxy,
+            google,
+            microsoft,
+            argon2_kib: ARGON2_KIB,
+            oauth_wait_secs: 20,
+        })
+    }
+
+    /// A configuration for tests: everything in `data_dir`, open
+    /// registration, a fixed key, cheap password hashing.
+    ///
+    /// # Errors
+    /// Never in practice: the address is fixed.
+    pub fn for_tests(data_dir: &Path, master_key: MasterKey) -> Result<Self, url::ParseError> {
+        Ok(Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            public_url: Url::parse("https://mail.example.test")?,
+            data_dir: data_dir.to_path_buf(),
+            web_dir: data_dir.join("web"),
+            master_key,
+            registration: Registration::Open,
+            session_secs: 3600,
+            idle_secs: 600,
+            max_users: 10,
+            stop_after_secs: 3600,
+            max_upload_bytes: 1024 * 1024,
+            hsts: true,
+            trust_proxy: false,
+            google: None,
+            microsoft: None,
+            argon2_kib: 64,
+            oauth_wait_secs: 2,
+        })
+    }
+
+    /// The public origin (`https://mail.example.com`), for Origin checks.
+    #[must_use]
+    pub fn origin(&self) -> String {
+        self.public_url.origin().ascii_serialization()
+    }
+
+    /// Where Google and Microsoft send the browser back to.
+    #[must_use]
+    pub fn oauth_redirect(&self) -> String {
+        let mut url = self.public_url.clone();
+        url.set_path("/oauth/callback");
+        url.set_query(None);
+        url.set_fragment(None);
+        url.to_string()
+    }
+
+    /// Whether the public address is https (Secure cookies get the
+    /// `__Host-` prefix).
+    #[must_use]
+    pub fn https(&self) -> bool {
+        self.public_url.scheme() == "https"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+
+    fn load(vars: &[(&str, &str)]) -> Result<Config, String> {
+        let map: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        Config::from_sources(&FileConfig::default(), &|name| map.get(name).cloned())
+    }
+
+    #[test]
+    fn refuses_to_start_without_a_master_key() {
+        let error = load(&[]).unwrap_err();
+        assert!(error.contains("MOCKY_SERVER_MASTER_KEY"), "{error}");
+        assert!(load(&[("MOCKY_SERVER_MASTER_KEY", "short")]).is_err());
+        assert!(load(&[("MOCKY_SERVER_MASTER_KEY", KEY)]).is_ok());
+    }
+
+    #[test]
+    fn defaults_are_safe() {
+        let config = load(&[("MOCKY_SERVER_MASTER_KEY", KEY)]).unwrap();
+        assert_eq!(config.registration, Registration::Invite);
+        assert_eq!(config.bind.port(), 8080);
+        assert!(!config.hsts);
+        assert!(!config.trust_proxy);
+        assert_eq!(config.max_upload_bytes, 100 * 1024 * 1024);
+        let https = load(&[
+            ("MOCKY_SERVER_MASTER_KEY", KEY),
+            ("MOCKY_SERVER_PUBLIC_URL", "https://mail.example.com/"),
+            ("MOCKY_SERVER_REGISTRATION", "closed"),
+        ])
+        .unwrap();
+        assert!(https.hsts);
+        assert_eq!(https.registration, Registration::Closed);
+        assert_eq!(https.origin(), "https://mail.example.com");
+        assert_eq!(
+            https.oauth_redirect(),
+            "https://mail.example.com/oauth/callback"
+        );
+        assert!(
+            load(&[
+                ("MOCKY_SERVER_MASTER_KEY", KEY),
+                ("MOCKY_SERVER_REGISTRATION", "maybe")
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_file_is_read_and_the_environment_wins() {
+        let file: FileConfig = toml::from_str(
+            "public_url = \"https://a.example\"\nmax_users = 3\nmaster_key = \"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"\n",
+        )
+        .unwrap();
+        let env: HashMap<String, String> =
+            [("MOCKY_SERVER_MAX_USERS".to_owned(), "5".to_owned())].into();
+        let config = Config::from_sources(&file, &|name| env.get(name).cloned()).unwrap();
+        assert_eq!(config.max_users, 5);
+        assert_eq!(config.origin(), "https://a.example");
+        assert!(toml::from_str::<FileConfig>("nonsense = 1").is_err());
+    }
+}

@@ -1,0 +1,169 @@
+//! Mocky Mail in the browser: a web server that runs the same application
+//! layer (`mail-app`) as the desktop app, one instance per user, behind
+//! accounts of its own (Argon2id passwords, optional TOTP, server-side
+//! sessions with CSRF tokens), and serves the web build of the interface.
+//!
+//! See `docs/server.md` for running it and `docs/server-threat-model.md`
+//! for what it protects against.
+
+pub mod allowlist;
+pub mod config;
+pub mod crypto;
+pub mod db;
+pub mod files;
+pub mod host;
+pub mod http;
+pub mod limiter;
+pub mod oauth;
+pub mod passwords;
+pub mod secrets;
+pub mod totp;
+pub mod users;
+
+use std::sync::Arc;
+
+use crate::config::Config;
+use crate::db::{Db, User};
+use crate::files::Downloads;
+use crate::limiter::{Limiter, Policy};
+use crate::oauth::OAuthFlows;
+use crate::users::{UserRuntime, Users};
+
+/// Seconds since the Unix epoch.
+#[must_use]
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Everything the server shares between requests.
+#[derive(Debug)]
+pub struct Server {
+    /// Its settings.
+    pub config: Config,
+    /// Users, sessions, invitations.
+    pub db: Db,
+    /// Failed sign-ins per account.
+    pub account_limiter: Limiter,
+    /// Failed sign-ins per client address.
+    pub address_limiter: Limiter,
+    /// Registrations per client address.
+    pub register_limiter: Limiter,
+    /// Each user's running mail.
+    pub users: Users,
+    /// Google and Microsoft sign-ins under way.
+    pub oauth: Arc<OAuthFlows>,
+    /// One-time download tokens.
+    pub downloads: Arc<Downloads>,
+}
+
+impl Server {
+    /// Open the data folder and the server's database, and register the
+    /// OAuth clients.
+    ///
+    /// # Errors
+    /// A message for the operator.
+    pub fn new(config: Config) -> Result<Arc<Self>, String> {
+        std::fs::create_dir_all(config.data_dir.join("users")).map_err(|e| {
+            format!(
+                "can't make the data folder {}: {e}",
+                config.data_dir.display()
+            )
+        })?;
+        let db = Db::open(&config.data_dir.join("server.db")).map_err(|e| e.to_string())?;
+        let registration = |client: &Option<config::OAuthClient>| {
+            client.as_ref().map(|c| mail_auth::ClientRegistration {
+                client_id: c.client_id.clone(),
+                client_secret: c.client_secret.clone(),
+            })
+        };
+        // Once per process; the server's own, never the desktop build's.
+        let _ = mail_auth::register_clients(
+            registration(&config.google),
+            registration(&config.microsoft),
+        );
+        Ok(Arc::new(Self {
+            config,
+            db,
+            account_limiter: Limiter::new(Policy::ACCOUNT),
+            address_limiter: Limiter::new(Policy::ADDRESS),
+            register_limiter: Limiter::new(Policy::REGISTER),
+            users: Users::default(),
+            oauth: Arc::new(OAuthFlows::default()),
+            downloads: Arc::new(Downloads::default()),
+        }))
+    }
+
+    /// The user's running mail, started if needed.
+    ///
+    /// # Errors
+    /// For the log, when it can't start.
+    pub async fn user_runtime(&self, user: &User) -> Result<Arc<UserRuntime>, String> {
+        self.users
+            .get(&self.config, user, &self.downloads, &self.oauth)
+            .await
+    }
+
+    /// Housekeeping, once a minute: end expired sessions, forget old
+    /// sign-ins and downloads, remove leftover files, stop idle users.
+    pub fn maintain(&self) {
+        let now = now();
+        if let Err(error) = self.db.purge_sessions(now, self.config.idle_secs) {
+            eprintln!("{error}");
+        }
+        self.oauth.purge(now);
+        for path in self.downloads.purge(now) {
+            let _ = std::fs::remove_file(path);
+        }
+        for user in self.users.all() {
+            let dirs = user.host.dirs();
+            files::sweep(&dirs.uploads, files::LEFTOVER_SECS);
+            files::sweep(&dirs.downloads, files::LEFTOVER_SECS);
+        }
+        self.users.stop_idle(now, self.config.stop_after_secs);
+    }
+
+    /// Make an invitation for `email`, valid for `days`; the link to send.
+    ///
+    /// # Errors
+    /// A message for the operator.
+    pub fn invite(&self, email: &str, days: u64) -> Result<String, String> {
+        let email = http::clean_email(email).ok_or("That isn't an email address.")?;
+        let code = crypto::token().map_err(|e| e.to_string())?;
+        let now = now();
+        self.db
+            .insert_invite(
+                &crypto::sha256_hex(&code),
+                &email,
+                now,
+                now.saturating_add(days.saturating_mul(86_400)),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut link = self.config.public_url.clone();
+        link.set_path("/");
+        link.query_pairs_mut()
+            .clear()
+            .append_pair("invite", &code)
+            .append_pair("email", &email);
+        Ok(link.to_string())
+    }
+
+    /// Turn off TOTP for a user who lost their device and recovery codes.
+    ///
+    /// # Errors
+    /// A message for the operator.
+    pub fn reset_totp(&self, email: &str) -> Result<(), String> {
+        let user = self
+            .db
+            .user_by_email(email.trim())
+            .map_err(|e| e.to_string())?
+            .ok_or("There is no user with that address.")?;
+        self.db
+            .set_totp(&user.id, None, &[], 0)
+            .map_err(|e| e.to_string())?;
+        self.db
+            .delete_user_sessions(&user.id, None)
+            .map_err(|e| e.to_string())
+    }
+}
