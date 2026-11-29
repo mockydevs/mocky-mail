@@ -38,6 +38,8 @@ const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 const TOUCH_EVERY: u64 = 60;
 /// Password right, TOTP code still to come: this long, seconds.
 pub const TOTP_STAGE_SECS: u64 = 5 * 60;
+/// Half sign-ins (waiting for the TOTP code) one user may have at once.
+pub const MAX_HALF_SESSIONS: u64 = 5;
 
 /// An error answer: `{ "error": { "kind", "message" } }` with a status.
 #[derive(Debug)]
@@ -270,9 +272,17 @@ fn new_session(
         Stage::Full => server.config.session_secs,
         Stage::Totp => TOTP_STAGE_SECS,
     };
-    // At most so many sign-ins per user: the least recently used end.
-    let keep = server.config.max_sessions_per_user.saturating_sub(1);
-    let ended = server.db.trim_user_sessions(user_id, keep)?;
+    // At most so many sign-ins per user: the least recently used end. Half
+    // sign-ins (password right, TOTP code to come) are counted on their
+    // own, so someone with the password but not the code can't push out
+    // the owner's sessions.
+    let most = match stage {
+        Stage::Full => server.config.max_sessions_per_user,
+        Stage::Totp => MAX_HALF_SESSIONS,
+    };
+    let ended = server
+        .db
+        .trim_user_sessions(user_id, stage, most.saturating_sub(1))?;
     if let Some(user) = server.users.running(user_id) {
         for id_hash in &ended {
             user.host.forget_session(id_hash);

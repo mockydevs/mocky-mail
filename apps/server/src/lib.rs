@@ -63,7 +63,7 @@ pub struct Server {
     pub dummy_hash: String,
     /// Password hashing at once (twice the processors, at least two);
     /// past that, sign-ins wait briefly and are then turned away.
-    pub hashing: tokio::sync::Semaphore,
+    pub hashing: Arc<tokio::sync::Semaphore>,
 }
 
 /// How many password hashes may be worked on at once.
@@ -114,7 +114,7 @@ impl Server {
                 config.max_uploads_per_session,
                 config.max_upload_bytes_in_flight,
             ),
-            hashing: tokio::sync::Semaphore::new(hashing_permits()),
+            hashing: Arc::new(tokio::sync::Semaphore::new(config.hashing_permits)),
             config,
             db,
             account_limiter: Limiter::new(Policy::ACCOUNT),

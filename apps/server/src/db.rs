@@ -51,6 +51,17 @@ pub struct User {
     pub totp_last_step: u64,
 }
 
+/// What adding a user did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewUser {
+    /// Added.
+    Added,
+    /// The address already has an account.
+    Taken,
+    /// The server has as many users as it allows.
+    Full,
+}
+
 /// What a session lets its holder do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -130,6 +141,14 @@ fn to_u64(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }
 
+/// How a stage is written in the sessions table.
+const fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Full => "full",
+        Stage::Totp => "totp",
+    }
+}
+
 fn user_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
         id: row.get(0)?,
@@ -178,7 +197,9 @@ impl Db {
         Ok(to_u64(n))
     }
 
-    /// Add a user. `Ok(false)` when the address is taken.
+    /// Add a user, unless there are already `max_users`: the count and the
+    /// insert are one statement, so registrations at the same moment can't
+    /// pass the limit together.
     ///
     /// # Errors
     /// Database errors.
@@ -189,17 +210,27 @@ impl Db {
         password_hash: &str,
         wrapped_key: &[u8],
         now: u64,
-    ) -> DbResult<bool> {
+        max_users: u64,
+    ) -> DbResult<NewUser> {
         let result = self.conn().execute(
-            "INSERT INTO users (id, email, password_hash, wrapped_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, email, password_hash, wrapped_key, to_i64(now)],
+            "INSERT INTO users (id, email, password_hash, wrapped_key, created_at)
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT COUNT(*) FROM users) < ?6",
+            params![
+                id,
+                email,
+                password_hash,
+                wrapped_key,
+                to_i64(now),
+                to_i64(max_users)
+            ],
         );
         match result {
-            Ok(_) => Ok(true),
+            Ok(0) => Ok(NewUser::Full),
+            Ok(_) => Ok(NewUser::Added),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                Ok(false)
+                Ok(NewUser::Taken)
             }
             Err(e) => Err(e.into()),
         }
@@ -339,10 +370,7 @@ impl Db {
                 session.id_hash,
                 session.user_id,
                 session.csrf,
-                match session.stage {
-                    Stage::Full => "full",
-                    Stage::Totp => "totp",
-                },
+                stage_name(session.stage),
                 to_i64(session.created_at),
                 to_i64(session.last_seen),
                 to_i64(session.expires_at)
@@ -399,19 +427,27 @@ impl Db {
         Ok(())
     }
 
-    /// End a user's least recently used sessions until `keep` are left;
+    /// End a user's least recently used sessions at `stage` until `keep`
+    /// are left (half sessions never push out full ones, nor the other way);
     /// the ended ones' id hashes.
     ///
     /// # Errors
     /// Database errors.
-    pub fn trim_user_sessions(&self, user_id: &str, keep: u64) -> DbResult<Vec<String>> {
+    pub fn trim_user_sessions(
+        &self,
+        user_id: &str,
+        stage: Stage,
+        keep: u64,
+    ) -> DbResult<Vec<String>> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT id_hash FROM sessions WHERE user_id = ?1
+            "SELECT id_hash FROM sessions WHERE user_id = ?1 AND stage = ?3
              ORDER BY last_seen DESC, created_at DESC, rowid DESC LIMIT -1 OFFSET ?2",
         )?;
         let ended: Vec<String> = statement
-            .query_map(params![user_id, to_i64(keep)], |row| row.get(0))?
+            .query_map(params![user_id, to_i64(keep), stage_name(stage)], |row| {
+                row.get(0)
+            })?
             .collect::<Result<_, _>>()?;
         drop(statement);
         for id_hash in &ended {
@@ -505,8 +541,21 @@ mod tests {
     #[test]
     fn users_are_unique_by_address_ignoring_case() {
         let db = db();
-        assert!(db.insert_user("u1", "A@Example.com", "h", b"k", 1).unwrap());
-        assert!(!db.insert_user("u2", "a@example.COM", "h", b"k", 1).unwrap());
+        assert_eq!(
+            db.insert_user("u1", "A@Example.com", "h", b"k", 1, 10)
+                .unwrap(),
+            NewUser::Added
+        );
+        assert_eq!(
+            db.insert_user("u2", "a@example.COM", "h", b"k", 1, 10)
+                .unwrap(),
+            NewUser::Taken
+        );
+        assert_eq!(
+            db.insert_user("u3", "c@example.com", "h", b"k", 1, 1)
+                .unwrap(),
+            NewUser::Full
+        );
         assert_eq!(db.user_by_email("a@EXAMPLE.com").unwrap().unwrap().id, "u1");
         assert_eq!(db.count_users().unwrap(), 1);
     }
@@ -524,7 +573,8 @@ mod tests {
     #[test]
     fn totp_steps_and_recovery_codes_are_used_once() {
         let db = db();
-        db.insert_user("u1", "a@example.com", "h", b"k", 1).unwrap();
+        db.insert_user("u1", "a@example.com", "h", b"k", 1, 10)
+            .unwrap();
         db.set_totp("u1", Some(b"sealed"), &["r1".into(), "r2".into()], 5)
             .unwrap();
         assert!(!db.use_totp_step("u1", 5).unwrap());

@@ -152,16 +152,20 @@ pub async fn events(
         ApiError::new(rejection.status(), "invalid", "Open this as a WebSocket.")
     })?;
     let runtime = server.user_runtime(&user).await?;
-    if runtime.host.subscribers() >= server.config.max_sockets_per_user {
+    // Held for as long as the socket is open.
+    let Some(slot) = runtime.host.open_socket(server.config.max_sockets_per_user) else {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "busy",
             "Mocky Mail is open in too many tabs. Close some and reload this one.",
         ));
-    }
+    };
     let events = runtime.host.subscribe();
     let id_hash = session.id_hash;
-    Ok(upgrade.on_upgrade(move |socket| pump(socket, events, server, id_hash, runtime)))
+    Ok(upgrade.on_upgrade(move |socket| async move {
+        pump(socket, events, server, id_hash, runtime).await;
+        drop(slot);
+    }))
 }
 
 /// Forward the user's events until the socket closes or the session ends.

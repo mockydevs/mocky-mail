@@ -128,6 +128,9 @@ pub struct Config {
     /// How long `/oauth/start` waits for the sign-in its command starts,
     /// seconds.
     pub oauth_wait_secs: u64,
+    /// Password hashes worked on at once ([`crate::hashing_permits`];
+    /// tests lower it).
+    pub hashing_permits: usize,
     /// Where users' mail connections may go: public addresses only,
     /// unless `MOCKY_SERVER_ALLOW_PRIVATE_HOSTS` allows private ones (all,
     /// or listed networks and host names); `MOCKY_SERVER_BLOCKED_NETWORKS`
@@ -502,6 +505,7 @@ impl Config {
             microsoft,
             argon2_kib: ARGON2_KIB,
             oauth_wait_secs: 20,
+            hashing_permits: crate::hashing_permits(),
             net_policy,
         })
     }
@@ -539,6 +543,7 @@ impl Config {
             microsoft: None,
             argon2_kib: 64,
             oauth_wait_secs: 2,
+            hashing_permits: crate::hashing_permits(),
             net_policy: NetPolicy::public_only(),
         })
     }

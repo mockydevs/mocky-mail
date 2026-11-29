@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -117,6 +118,7 @@ pub struct ServerHost {
     oauth: Arc<OAuthFlows>,
     redirect_uri: String,
     quota: DiskQuota,
+    sockets: AtomicUsize,
 }
 
 impl std::fmt::Debug for ServerHost {
@@ -153,6 +155,7 @@ impl ServerHost {
             oauth,
             redirect_uri,
             quota: DiskQuota::new(quota_bytes),
+            sockets: AtomicUsize::new(0),
         }
     }
 
@@ -180,6 +183,21 @@ impl ServerHost {
         self.events.subscribe()
     }
 
+    /// Take one of the user's `max` event sockets; `None` when all are in
+    /// use. Counted and checked in one step, so sockets opened at the same
+    /// moment can't pass the limit together. Given back when dropped.
+    #[must_use]
+    pub fn open_socket(self: &Arc<Self>, max: usize) -> Option<SocketSlot> {
+        self.sockets
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
+                (open < max).then(|| open.saturating_add(1))
+            })
+            .ok()?;
+        Some(SocketSlot {
+            host: Arc::clone(self),
+        })
+    }
+
     /// How many `WebSocket`s are listening.
     #[must_use]
     pub fn subscribers(&self) -> usize {
@@ -204,6 +222,23 @@ impl ServerHost {
 
     fn current_session() -> Option<String> {
         CALL.try_with(|call| call.session.clone()).ok()
+    }
+}
+
+/// One of a user's event sockets, held while it is open.
+#[derive(Debug)]
+pub struct SocketSlot {
+    host: Arc<ServerHost>,
+}
+
+impl Drop for SocketSlot {
+    fn drop(&mut self) {
+        let _ = self
+            .host
+            .sockets
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
+                Some(open.saturating_sub(1))
+            });
     }
 }
 
@@ -423,5 +458,27 @@ mod tests {
         assert!(has_extension("Mail.MBOX", &["eml", "mbox"]));
         assert!(!has_extension("mail.mbox.exe", &["mbox"]));
         assert!(!has_extension("noext", &["eml"]));
+    }
+
+    #[test]
+    fn sockets_opened_at_once_stay_within_the_limit() {
+        let dir = std::env::temp_dir().join("mocky-socket-test");
+        let host = Arc::new(ServerHost::new(
+            "u",
+            UserDirs::new(&dir, "u"),
+            Arc::new(Downloads::default()),
+            Arc::new(OAuthFlows::default()),
+            "https://mail.example.test/oauth/callback".into(),
+            0,
+        ));
+        let opened: Vec<Option<SocketSlot>> = std::thread::scope(|scope| {
+            let tries: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| host.open_socket(3)))
+                .collect();
+            tries.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(opened.iter().filter(|s| s.is_some()).count(), 3);
+        drop(opened);
+        assert!(host.open_socket(3).is_some());
     }
 }

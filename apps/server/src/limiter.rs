@@ -73,7 +73,8 @@ const MAX_KEYS: usize = 100_000;
 /// An attempt under way, counted against its key. Finish it with
 /// [`failed`](Self::failed), [`succeeded`](Self::succeeded) or
 /// [`passed`](Self::passed); dropped unfinished (an error, a request given
-/// up) it counts as neither.
+/// up while its password was being checked) it counts as a failure, so
+/// giving up a request can't be used to try passwords for free.
 #[derive(Debug)]
 #[must_use = "an attempt counts until it is finished"]
 pub struct Attempt<'a> {
@@ -107,7 +108,9 @@ impl Attempt<'_> {
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if self.open {
-            self.limiter.finish(&self.key, 0, Outcome::Neither);
+            let _ = self
+                .limiter
+                .finish(&self.key, crate::now(), Outcome::Failed);
         }
     }
 }
@@ -310,14 +313,15 @@ mod tests {
         assert_eq!(limiter.attempt("a", 130).err(), Some(1));
         assert_eq!(one.failed(130), Some(60));
 
-        // Dropped and passed attempts count for nothing; a success clears.
+        // A dropped attempt is a failure, a passed one nothing; a success
+        // clears.
         let limiter = Limiter::new(Policy::ACCOUNT);
         for _ in 0..3 {
             let _ = limiter.attempt("b", 0).unwrap().failed(0);
         }
         drop(limiter.attempt("b", 0).unwrap());
         limiter.attempt("b", 0).unwrap().passed();
-        for _ in 0..2 {
+        for _ in 0..1 {
             let _ = limiter.attempt("b", 0).unwrap().failed(0);
         }
         // Five failures: the sixth try is still let through.

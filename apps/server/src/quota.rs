@@ -240,4 +240,29 @@ mod tests {
         assert_eq!(DiskQuota::new(0).remaining(&dir, true), u64::MAX);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn uploads_started_at_once_stay_within_the_limits() {
+        let gate = UploadGate::new(2, 1000);
+        std::thread::scope(|scope| {
+            let tries: Vec<_> = (0..16).map(|_| scope.spawn(|| gate.enter("s"))).collect();
+            let mut tickets: Vec<UploadTicket<'_>> = tries
+                .into_iter()
+                .filter_map(|t| t.join().unwrap())
+                .collect();
+            assert_eq!(tickets.len(), 2);
+            let taken = std::thread::scope(|inner| {
+                let [one, two] = &mut tickets[..] else {
+                    panic!("two tickets");
+                };
+                let a = inner.spawn(move || (0..100).filter(|_| one.take(10)).count());
+                let b = inner.spawn(move || (0..100).filter(|_| two.take(10)).count());
+                a.join().unwrap() + b.join().unwrap()
+            });
+            // Never more than the limit in flight, however they interleave.
+            assert_eq!(taken, 100);
+            assert_eq!(gate.in_flight(), 1000);
+        });
+        assert_eq!(gate.in_flight(), 0);
+    }
 }

@@ -347,6 +347,33 @@ async fn totp_enrolment_and_the_second_step() {
         assert_eq!(answer.status, expected);
     }
 
+    // Someone with the password but not the code signs in again and
+    // again: their half sign-ins push out only each other (five at most),
+    // never the owner's.
+    let mut halves = Vec::new();
+    for _ in 0..12 {
+        let (half, answer) = login(&server, "ann@example.com", PASSWORD).await;
+        assert_eq!(answer.json()["totpRequired"], true);
+        halves.push(half);
+    }
+    assert_eq!(
+        full.call(&server, "list_accounts", json!({})).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        client.get(&server, "/api/session").await.json()["signedIn"],
+        true
+    );
+    let waiting = |half: &Client| {
+        let half = half.clone();
+        let server = &server;
+        async move { half.get(server, "/api/session").await.json()["totpRequired"] == true }
+    };
+    assert!(!waiting(&halves[0]).await, "the oldest half sign-in stayed");
+    for half in &halves[7..] {
+        assert!(waiting(half).await);
+    }
+
     // Turning it off needs the password and a code.
     let off = full
         .post(
@@ -1104,4 +1131,32 @@ async fn no_more_users_run_than_allowed() {
     assert!(answer.headers.contains_key(header::RETRY_AFTER));
     let answer = ann.call(&server, "list_accounts", json!({})).await;
     assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn registrations_at_once_stop_at_the_user_limit() {
+    let server = std::sync::Arc::new(start("full-up", |c| c.max_users = 2));
+    let tries: Vec<_> = (0..5)
+        .map(|n| {
+            let server = std::sync::Arc::clone(&server);
+            tokio::spawn(async move {
+                Client::new()
+                    .post(
+                        &server,
+                        "/api/auth/register",
+                        json!({ "email": format!("user{n}@example.com"), "password": PASSWORD }),
+                    )
+                    .await
+                    .status
+            })
+        })
+        .collect();
+    let mut made = 0;
+    for status in futures::future::join_all(tries).await {
+        if status.unwrap() == StatusCode::OK {
+            made += 1;
+        }
+    }
+    assert_eq!(made, 2);
+    assert_eq!(server.server.db.count_users().unwrap(), 2);
 }

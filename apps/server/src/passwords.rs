@@ -3,6 +3,8 @@
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::crypto::random;
 
 /// Shortest password accepted.
@@ -55,21 +57,51 @@ pub fn verify(password: &str, stored: &str) -> bool {
         .is_ok()
 }
 
-/// Hash on a blocking thread.
+/// Password hashes being worked on right now (for tests and the log).
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many password hashes are being worked on right now.
+#[must_use]
+pub fn running() -> usize {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// Run `work` on a blocking thread, holding `turn` (a semaphore permit)
+/// until it is done: the turn goes back when the hashing ends, not when
+/// the request that asked for it goes away.
+async fn blocking<T: Send + 'static>(
+    turn: impl Send + 'static,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(move || {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        let out = work();
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        drop(turn);
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Hash on a blocking thread, holding `turn` until it is done.
 ///
 /// # Errors
 /// As [`hash`].
-pub async fn hash_async(password: String, memory_kib: u32) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || hash(&password, memory_kib))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn hash_async(
+    password: String,
+    memory_kib: u32,
+    turn: impl Send + 'static,
+) -> Result<String, String> {
+    blocking(turn, move || hash(&password, memory_kib)).await?
 }
 
-/// Verify on a blocking thread. For an address with no account, pass the
-/// server's [`dummy`] hash (made at start-up with the same cost) and ignore
-/// the answer: the check then takes as long as a real one.
-pub async fn verify_async(password: String, stored: String) -> bool {
-    tokio::task::spawn_blocking(move || verify(&password, &stored))
+/// Verify on a blocking thread, holding `turn` until it is done. For an
+/// address with no account, pass the server's [`dummy`] hash (made at
+/// start-up with the same cost) and ignore the answer: the check then
+/// takes as long as a real one.
+pub async fn verify_async(password: String, stored: String, turn: impl Send + 'static) -> bool {
+    blocking(turn, move || verify(&password, &stored))
         .await
         .unwrap_or(false)
 }

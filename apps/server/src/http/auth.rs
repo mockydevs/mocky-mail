@@ -19,7 +19,7 @@ use super::{
     new_session, set_cookie,
 };
 use crate::config::Registration;
-use crate::db::{Stage, User};
+use crate::db::{NewUser, Stage, User};
 use crate::{Server, crypto, now, passwords, totp};
 
 /// What the page learns about the signed-in user.
@@ -119,10 +119,9 @@ pub async fn register(
     let email = clean_email(&input.email)
         .ok_or_else(|| ApiError::invalid("Enter a valid email address."))?;
     passwords::check_new(&input.password).map_err(ApiError::invalid)?;
+    // A quick answer when full; the insert itself enforces the limit.
     if server.db.count_users()? >= server.config.max_users {
-        return Err(ApiError::forbidden(
-            "This server has no room for more accounts.",
-        ));
+        return Err(no_room());
     }
     let invite_hash = match server.config.registration {
         Registration::Invite => {
@@ -167,15 +166,19 @@ async fn make_user(
     password: String,
 ) -> Result<Option<User>, ApiError> {
     let permit = hashing(server).await?;
-    let hash = passwords::hash_async(password, server.config.argon2_kib)
+    let hash = passwords::hash_async(password, server.config.argon2_kib, permit)
         .await
         .map_err(ApiError::internal)?;
-    drop(permit);
     let id = crypto::hex_id()?;
     let key = crypto::DataKey::generate()?;
     let wrapped = server.config.master_key.wrap(&id, &key)?;
-    if !server.db.insert_user(&id, email, &hash, &wrapped, now())? {
-        return Ok(None);
+    match server
+        .db
+        .insert_user(&id, email, &hash, &wrapped, now(), server.config.max_users)?
+    {
+        NewUser::Added => {}
+        NewUser::Taken => return Ok(None),
+        NewUser::Full => return Err(no_room()),
     }
     crate::host::UserDirs::new(&server.config.data_dir, &id)
         .create()
@@ -199,8 +202,8 @@ const HASH_WAIT: Duration = Duration::from_secs(2);
 /// A turn at password hashing (at most [`crate::hashing_permits`] at
 /// once); after [`HASH_WAIT`] without one, the request is turned away
 /// rather than queued.
-async fn hashing(server: &Server) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
-    match tokio::time::timeout(HASH_WAIT, server.hashing.acquire()).await {
+async fn hashing(server: &Server) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    match tokio::time::timeout(HASH_WAIT, Arc::clone(&server.hashing).acquire_owned()).await {
         Ok(Ok(permit)) => Ok(permit),
         _ => Err(ApiError {
             retry_after: Some(HASH_WAIT.as_secs()),
@@ -245,9 +248,18 @@ pub async fn login(
     let stored = user
         .as_ref()
         .map_or_else(|| server.dummy_hash.clone(), |u| u.password_hash.clone());
-    let permit = hashing(&server).await?;
-    let right = passwords::verify_async(input.password, stored).await;
-    drop(permit);
+    // No turn at hashing: turned away, and not counted against anyone.
+    let permit = match hashing(&server).await {
+        Ok(permit) => permit,
+        Err(busy) => {
+            address_try.passed();
+            account_try.passed();
+            return Err(busy);
+        }
+    };
+    // From here a request given up counts as a failure (the attempt's
+    // drop), and the turn is held until the hashing itself ends.
+    let right = passwords::verify_async(input.password, stored, permit).await;
     let Some(user) = user.filter(|_| right) else {
         let _ = address_try.failed(now);
         let _ = account_try.failed(now);
@@ -389,10 +401,14 @@ async fn check_password(server: &Server, user: &User, password: String) -> Resul
     let right = if password.len() > passwords::MAX_LEN {
         false
     } else {
-        let permit = hashing(server).await?;
-        let right = passwords::verify_async(password, user.password_hash.clone()).await;
-        drop(permit);
-        right
+        let permit = match hashing(server).await {
+            Ok(permit) => permit,
+            Err(busy) => {
+                account_try.passed();
+                return Err(busy);
+            }
+        };
+        passwords::verify_async(password, user.password_hash.clone(), permit).await
     };
     if !right {
         let _ = account_try.failed(now);
@@ -420,10 +436,9 @@ pub async fn change_password(
     passwords::check_new(&input.next).map_err(ApiError::invalid)?;
     check_password(&server, &authed.user, input.current).await?;
     let permit = hashing(&server).await?;
-    let hash = passwords::hash_async(input.next, server.config.argon2_kib)
+    let hash = passwords::hash_async(input.next, server.config.argon2_kib, permit)
         .await
         .map_err(ApiError::internal)?;
-    drop(permit);
     server.db.set_password(&authed.user.id, &hash)?;
     server.db.delete_user_sessions(&authed.user.id, None)?;
     signed_in(&server, &authed.user)
@@ -526,4 +541,8 @@ pub async fn totp_disable(
     account_try.passed();
     server.db.set_totp(&authed.user.id, None, &[], 0)?;
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+fn no_room() -> ApiError {
+    ApiError::forbidden("This server has no room for more accounts.")
 }
