@@ -304,7 +304,7 @@ async fn lookup_over_https(domain: &str) -> Option<ServerSuggestion> {
     if !is_plain_domain(domain) {
         return None;
     }
-    let http = reqwest::Client::builder()
+    let http = crate::net::http_client()
         .timeout(HTTPS_DNS_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Mocky Mail")

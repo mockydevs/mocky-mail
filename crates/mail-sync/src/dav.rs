@@ -426,7 +426,9 @@ fn check_scheme(url: &Url) -> Result<(), SyncError> {
 
 pub(crate) fn http_error(url: &Url, error: &reqwest::Error) -> SyncError {
     let host = url.host_str().unwrap_or_default().to_owned();
-    if error.is_timeout() {
+    if let Some(blocked) = crate::error::blocked_in(error) {
+        blocked
+    } else if error.is_timeout() {
         SyncError::Timeout { host }
     } else if let Some(detail) = crate::error::tls_detail(error) {
         // A certificate that can't be trusted is not "offline": trying
@@ -504,7 +506,7 @@ impl DavClient {
     }
 
     fn with_auth(auth: DavAuth) -> Result<Self, SyncError> {
-        let http = Client::builder()
+        let http = crate::net::http_client()
             .timeout(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("Mocky Mail")
@@ -523,6 +525,7 @@ impl DavClient {
     ) -> Result<(Url, StatusCode, HeaderMap, String), SyncError> {
         for _ in 0..=MAX_REDIRECTS {
             check_scheme(&url)?;
+            crate::net::vet_url(&url)?;
             let request = self.http.request(method.clone(), url.clone());
             let mut request = match &self.auth {
                 DavAuth::Basic(login) => request.basic_auth(&login.username, Some(&login.password)),

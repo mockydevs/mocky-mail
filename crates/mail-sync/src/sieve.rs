@@ -224,18 +224,13 @@ impl SieveClient {
         // Most servers that don't offer filters have the port firewalled, so
         // the connection just hangs. That is "not offered" (a connect
         // error), found quickly, not a server that is slow to answer.
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, PORT)))
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, crate::net::connect(host, PORT))
             .await
             .map_err(|_| SyncError::Connect {
                 host: host.to_owned(),
                 port: PORT,
                 reason: "the server did not answer on the filter port".to_owned(),
-            })?
-            .map_err(|e| SyncError::Connect {
-                host: host.to_owned(),
-                port: PORT,
-                reason: crate::error::connect_reason(&e),
-            })?;
+            })??;
         let mut plain = BufStream::new(tcp);
         let greeting = read_reply(&mut plain).await?;
         if !greeting.ok || !has_starttls(&greeting.items) {
@@ -274,17 +269,20 @@ impl SieveClient {
         Ok(client)
     }
 
+    /// Send one command and read its reply, the whole exchange within the
+    /// time limit (a server that stops reading must not hang a write).
     async fn command(&mut self, line: &str) -> Result<Reply, SyncError> {
-        self.stream
-            .write_all(format!("{line}\r\n").as_bytes())
-            .await
-            .map_err(|e| protocol(e.to_string()))?;
-        self.stream
-            .flush()
-            .await
-            .map_err(|e| protocol(e.to_string()))?;
         let host = self.host.clone();
-        within(&host, read_reply(&mut self.stream)).await
+        let stream = &mut self.stream;
+        within(&host, async move {
+            stream
+                .write_all(format!("{line}\r\n").as_bytes())
+                .await
+                .map_err(|e| protocol(e.to_string()))?;
+            stream.flush().await.map_err(|e| protocol(e.to_string()))?;
+            read_reply(stream).await
+        })
+        .await
     }
 
     fn refused(reply: &Reply, what: &str) -> SyncError {

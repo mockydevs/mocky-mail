@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use lettre::address::Envelope;
 use lettre::transport::smtp::authentication::{Credentials as SmtpCredentials, Mechanism};
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 
 use crate::{Credentials, Security, ServerConfig, SyncError};
@@ -17,7 +18,7 @@ pub const SMTP_TIMEOUT: Duration = Duration::from_mins(3);
 /// the form.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
 
-fn transport(
+async fn transport(
     server: &ServerConfig,
     credentials: &Credentials,
     limit: Duration,
@@ -27,17 +28,19 @@ fn transport(
         host: server.host.clone(),
         detail: e.to_string(),
     };
+    // Where to connect: the name itself, or (under a connection policy
+    // that restricts) the one address it was checked to have. TLS checks
+    // the certificate against the name either way.
+    let relay = crate::net::pinned_address(&server.host, server.port)
+        .await?
+        .map_or_else(|| server.host.clone(), |ip| ip.to_string());
+    let tls = || TlsParameters::new(server.host.clone()).map_err(tls_error);
+    let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(relay);
     let builder = match server.security {
-        Security::Tls => {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&server.host).map_err(tls_error)?
-        }
-        Security::Starttls => {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&server.host).map_err(tls_error)?
-        }
+        Security::Tls => builder.tls(Tls::Wrapper(tls()?)),
+        Security::Starttls => builder.tls(Tls::Required(tls()?)),
         #[cfg(feature = "insecure-plaintext")]
-        Security::Plain => {
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server.host.clone())
-        }
+        Security::Plain => builder,
     };
     let (smtp_credentials, mechanisms) = match credentials {
         Credentials::Password { username, password } => (
@@ -147,7 +150,7 @@ fn mid_session(error: &lettre::transport::smtp::Error) -> bool {
 /// [`SyncError::Auth`] for refused credentials; connect or TLS errors;
 /// [`SyncError::Timeout`] when the server stays silent.
 pub async fn test_login(server: &ServerConfig, credentials: &Credentials) -> Result<(), SyncError> {
-    let transport = transport(server, credentials, LOGIN_TIMEOUT)?;
+    let transport = transport(server, credentials, LOGIN_TIMEOUT).await?;
     // lettre's own limit is per step (connect, greeting, each command);
     // this one covers the whole check.
     let Ok(result) = tokio::time::timeout(LOGIN_TIMEOUT, transport.test_connection()).await else {
@@ -192,7 +195,8 @@ pub async fn send(
         .collect::<Result<Vec<_>, _>>()?;
     let envelope =
         Envelope::new(Some(parse(from)?), to).map_err(|e| SyncError::Invalid(e.to_string()))?;
-    transport(server, credentials, SMTP_TIMEOUT)?
+    transport(server, credentials, SMTP_TIMEOUT)
+        .await?
         .send_raw(&envelope, raw)
         .await
         .map(|_| ())

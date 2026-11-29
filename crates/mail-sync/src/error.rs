@@ -56,6 +56,15 @@ pub enum SyncError {
         /// Why, in plain words, so a blocked port and a typo look different.
         reason: String,
     },
+    /// The address is one the connection policy refuses (a server for
+    /// other people doesn't connect to its own private network).
+    #[error(
+        "{host} is a private or local network address, which this server isn't allowed to connect to."
+    )]
+    Blocked {
+        /// Server host.
+        host: String,
+    },
     /// The connection broke mid-conversation (Wi-Fi lost, laptop slept).
     #[error("the connection to the mail server dropped.")]
     Dropped,
@@ -202,6 +211,17 @@ pub(crate) fn cause_reason(error: &(dyn std::error::Error + 'static)) -> String 
     connect_reason(&std::io::Error::other(innermost_text(error)))
 }
 
+/// A refusal by the connection policy anywhere in the chain (an HTTP
+/// client's resolver or redirect check reports it wrapped in its own error).
+pub(crate) fn blocked_in(error: &(dyn std::error::Error + 'static)) -> Option<SyncError> {
+    causes(error)
+        .iter()
+        .find_map(|e| match e.downcast_ref::<SyncError>() {
+            Some(SyncError::Blocked { host }) => Some(SyncError::Blocked { host: host.clone() }),
+            _ => None,
+        })
+}
+
 /// The innermost cause's text.
 pub(crate) fn innermost_text(error: &(dyn std::error::Error + 'static)) -> String {
     causes(error)
@@ -215,6 +235,7 @@ impl SyncError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Connect { .. }
+            | Self::Blocked { .. }
             | Self::Timeout { .. }
             | Self::SendUnconfirmed { .. }
             | Self::Dropped => ErrorKind::Connect,
@@ -238,6 +259,7 @@ impl SyncError {
             | Self::Protocol(_) => true,
             Self::Send { permanent, .. } => !*permanent,
             Self::Tls { .. }
+            | Self::Blocked { .. }
             | Self::Refused(_)
             | Self::Auth
             | Self::Config(_)

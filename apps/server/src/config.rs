@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use mail_sync::net::{Cidr, NetPolicy};
 use serde::Deserialize;
 use url::Url;
 
@@ -98,6 +99,84 @@ pub struct Config {
     /// How long `/oauth/start` waits for the sign-in its command starts,
     /// seconds.
     pub oauth_wait_secs: u64,
+    /// Where users' mail connections may go: public addresses only,
+    /// unless `MOCKY_SERVER_ALLOW_PRIVATE_HOSTS` allows private ones (all,
+    /// or listed networks and host names); `MOCKY_SERVER_BLOCKED_NETWORKS`
+    /// refuses more.
+    pub net_policy: NetPolicy,
+}
+
+/// `true`/`false`, or a list, in the configuration file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum FlagOrList {
+    Flag(bool),
+    Text(String),
+    List(Vec<String>),
+}
+
+impl FlagOrList {
+    fn text(&self) -> String {
+        match self {
+            Self::Flag(on) => on.to_string(),
+            Self::Text(text) => text.clone(),
+            Self::List(items) => items.join(","),
+        }
+    }
+}
+
+/// Items of a list setting: separated by commas or white space.
+fn items(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether `text` is a host name (or `*.domain`) for an allowlist.
+fn host_pattern(text: &str) -> bool {
+    let name = text.strip_prefix("*.").unwrap_or(text);
+    !name.is_empty()
+        && name.len() <= 253
+        && name.contains(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// The connection policy from `MOCKY_SERVER_ALLOW_PRIVATE_HOSTS` (`true`,
+/// or networks and host names) and `MOCKY_SERVER_BLOCKED_NETWORKS`.
+fn net_policy(allow: Option<&str>, blocked: Option<&str>) -> Result<NetPolicy, String> {
+    let allow = allow.unwrap_or_default().trim();
+    let mut policy = match allow.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => NetPolicy::allow_all(),
+        "" | "0" | "false" | "no" | "off" => NetPolicy::public_only(),
+        _ => {
+            let mut networks = Vec::new();
+            let mut hosts = Vec::new();
+            for item in items(allow) {
+                if let Some(network) = Cidr::parse(item) {
+                    networks.push(network);
+                } else if host_pattern(item) {
+                    hosts.push(item.to_owned());
+                } else {
+                    return Err(format!(
+                        "MOCKY_SERVER_ALLOW_PRIVATE_HOSTS: {item:?} isn't true, false, a network (10.0.0.0/8) or a host name"
+                    ));
+                }
+            }
+            NetPolicy::public_only()
+                .allow_networks(networks)
+                .allow_hosts(hosts)
+        }
+    };
+    let mut refused = Vec::new();
+    for item in items(blocked.unwrap_or_default()) {
+        refused.push(Cidr::parse(item).ok_or_else(|| {
+            format!("MOCKY_SERVER_BLOCKED_NETWORKS: {item:?} isn't a network (like 203.0.113.0/24)")
+        })?);
+    }
+    policy = policy.block_networks(refused);
+    Ok(policy)
 }
 
 /// The configuration file's keys (all optional).
@@ -122,6 +201,8 @@ struct FileConfig {
     google_client_secret: Option<String>,
     ms_client_id: Option<String>,
     ms_client_secret: Option<String>,
+    allow_private_hosts: Option<FlagOrList>,
+    blocked_networks: Option<FlagOrList>,
 }
 
 /// Argon2id memory cost used in production (OWASP's 19 MiB, 2 passes).
@@ -248,6 +329,24 @@ impl Config {
         let hsts = flag("MOCKY_SERVER_HSTS", file.hsts)?.unwrap_or(public_url.scheme() == "https");
         let trust_proxy = flag("MOCKY_SERVER_TRUST_PROXY", file.trust_proxy)?.unwrap_or(false);
 
+        let list = |var: &str, from_file: Option<&FlagOrList>| {
+            env(var)
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| from_file.map(FlagOrList::text))
+        };
+        let net_policy = net_policy(
+            list(
+                "MOCKY_SERVER_ALLOW_PRIVATE_HOSTS",
+                file.allow_private_hosts.as_ref(),
+            )
+            .as_deref(),
+            list(
+                "MOCKY_SERVER_BLOCKED_NETWORKS",
+                file.blocked_networks.as_ref(),
+            )
+            .as_deref(),
+        )?;
+
         let client = |id_var: &str,
                       id_file: Option<&String>,
                       secret_var: &str,
@@ -288,6 +387,7 @@ impl Config {
             microsoft,
             argon2_kib: ARGON2_KIB,
             oauth_wait_secs: 20,
+            net_policy,
         })
     }
 
@@ -315,6 +415,7 @@ impl Config {
             microsoft: None,
             argon2_kib: 64,
             oauth_wait_secs: 2,
+            net_policy: NetPolicy::public_only(),
         })
     }
 
@@ -407,5 +508,60 @@ mod tests {
         assert_eq!(config.max_users, 5);
         assert_eq!(config.origin(), "https://a.example");
         assert!(toml::from_str::<FileConfig>("nonsense = 1").is_err());
+    }
+
+    #[test]
+    fn private_hosts_are_refused_unless_allowed() {
+        use std::net::IpAddr;
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let default = load(&[("MOCKY_SERVER_MASTER_KEY", KEY)]).unwrap();
+        assert_eq!(default.net_policy, NetPolicy::public_only());
+        assert!(!default.net_policy.permits("x", ip("169.254.169.254")));
+
+        let all = load(&[
+            ("MOCKY_SERVER_MASTER_KEY", KEY),
+            ("MOCKY_SERVER_ALLOW_PRIVATE_HOSTS", "true"),
+        ])
+        .unwrap();
+        assert!(all.net_policy.is_open());
+
+        let some = load(&[
+            ("MOCKY_SERVER_MASTER_KEY", KEY),
+            (
+                "MOCKY_SERVER_ALLOW_PRIVATE_HOSTS",
+                "10.8.0.0/16, mail.internal *.corp.example",
+            ),
+            ("MOCKY_SERVER_BLOCKED_NETWORKS", "198.51.100.0/24"),
+        ])
+        .unwrap();
+        let policy = &some.net_policy;
+        assert!(policy.permits("x", ip("10.8.1.1")));
+        assert!(!policy.permits("x", ip("10.9.1.1")));
+        assert!(policy.permits("mail.internal", ip("192.168.1.1")));
+        assert!(policy.permits("imap.corp.example", ip("192.168.1.1")));
+        assert!(!policy.permits("x", ip("198.51.100.1")));
+
+        for bad in [
+            ("MOCKY_SERVER_ALLOW_PRIVATE_HOSTS", "10.0.0.0/99"),
+            ("MOCKY_SERVER_ALLOW_PRIVATE_HOSTS", "mail_server!"),
+            ("MOCKY_SERVER_BLOCKED_NETWORKS", "mail.example.com"),
+        ] {
+            assert!(
+                load(&[("MOCKY_SERVER_MASTER_KEY", KEY), bad]).is_err(),
+                "{bad:?}"
+            );
+        }
+        let file: FileConfig = toml::from_str(
+            "allow_private_hosts = [\"192.168.5.0/24\"]\nblocked_networks = \"8.8.8.8\"\nmaster_key = \"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"\n",
+        )
+        .unwrap();
+        let config = Config::from_sources(&file, &|_| None).unwrap();
+        assert!(config.net_policy.permits("x", ip("192.168.5.9")));
+        assert!(!config.net_policy.permits("x", ip("8.8.8.8")));
+        let flag: FileConfig = toml::from_str("allow_private_hosts = true").unwrap();
+        assert!(matches!(
+            flag.allow_private_hosts,
+            Some(FlagOrList::Flag(true))
+        ));
     }
 }

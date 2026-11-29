@@ -472,13 +472,7 @@ impl std::fmt::Debug for ImapConnection {
 async fn open_stream(server: &ServerConfig) -> Result<ImapStream, SyncError> {
     server.validate()?;
     let host = server.host.as_str();
-    let tcp = within(host, TcpStream::connect((host, server.port)))
-        .await?
-        .map_err(|e| SyncError::Connect {
-            host: host.to_owned(),
-            port: server.port,
-            reason: crate::error::connect_reason(&e),
-        })?;
+    let tcp = within(host, crate::net::connect(host, server.port)).await??;
     keep_alive(&tcp);
     match server.security {
         Security::Tls => Ok(Either::Left(within(host, tls::wrap(tcp, host)).await??)),

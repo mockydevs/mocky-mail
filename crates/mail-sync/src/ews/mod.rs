@@ -109,7 +109,7 @@ fn secure(url: &Url) -> Result<(), SyncError> {
 
 impl Transport {
     fn new(login: EwsLogin) -> Result<Self, SyncError> {
-        let http = Client::builder()
+        let http = crate::net::http_client()
             .timeout(TIMEOUT)
             // Autodiscover asks hosts that often don't exist: don't wait long.
             .connect_timeout(CONNECT_TIMEOUT)
@@ -145,6 +145,7 @@ impl Transport {
         auth: Auth<'_>,
     ) -> Result<Reply, SyncError> {
         secure(url)?;
+        crate::net::vet_url(url)?;
         let mut request = self
             .http
             .post(url.clone())
@@ -877,14 +878,16 @@ async fn srv_target(domain: &str) -> Option<(String, u16)> {
 /// The plain-HTTP redirect method: where `http://autodiscover.<domain>`
 /// sends Autodiscover, asked without the sign-in.
 async fn redirect_target(domain: &str) -> Option<String> {
-    let http = Client::builder()
+    let http = crate::net::http_client()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Mocky Mail")
         .build()
         .ok()?;
     let probe = autodiscover::redirect_probe(domain);
-    let response = http.get(&probe).send().await.ok()?;
+    let probe_url = Url::parse(&probe).ok()?;
+    crate::net::vet_url(&probe_url).ok()?;
+    let response = http.get(probe_url).send().await.ok()?;
     if !response.status().is_redirection() {
         return None;
     }

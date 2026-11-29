@@ -861,3 +861,53 @@ async fn a_different_master_key_opens_no_ones_mail() {
     std::mem::forget(first);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn mail_servers_on_the_servers_own_network_are_refused() {
+    let server = start("ssrf", |_| {});
+    let client = register(&server, "ann@example.com").await;
+    // Something on the server's own network, listening.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for host in [
+        "127.0.0.1",
+        "localhost",
+        "169.254.169.254",
+        "::ffff:127.0.0.1",
+    ] {
+        let endpoint = json!({ "host": host, "port": port, "security": "tls" });
+        let answer = client
+            .call(
+                &server,
+                "add_account",
+                json!({ "input": {
+                    "email": "me@example.com",
+                    "displayName": "Me",
+                    "password": "secret",
+                    "imap": endpoint,
+                    "smtp": endpoint,
+                } }),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::BAD_GATEWAY,
+            "{host}: {:?}",
+            answer.json()
+        );
+        // One message, without the port, the address or why.
+        assert_eq!(answer.json()["error"]["kind"], "connect", "{host}");
+        assert_eq!(
+            answer.json()["error"]["message"],
+            "Couldn't connect to that server.",
+            "{host}"
+        );
+    }
+    let accepted = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+    assert!(accepted.is_err(), "the server connected to its own network");
+    let listed = client
+        .call(&server, "list_accounts", json!({}))
+        .await
+        .json();
+    assert_eq!(listed["ok"], json!([]));
+}

@@ -78,6 +78,9 @@ impl Server {
                 client_secret: c.client_secret.clone(),
             })
         };
+        // Users' mail connections reach only the public internet unless the
+        // operator allowed more (one policy for the process).
+        mail_sync::net::set_policy(config.net_policy.clone());
         // Once per process; the server's own, never the desktop build's.
         let _ = mail_auth::register_clients(
             registration(&config.google),

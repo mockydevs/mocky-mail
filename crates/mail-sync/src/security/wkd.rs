@@ -89,15 +89,23 @@ pub async fn lookup(address: &str) -> Result<Vec<mailcraft_openpgp::PublicKey>, 
     let Some(urls) = urls(address) else {
         return Ok(Vec::new());
     };
-    let http = reqwest::Client::builder()
+    let http = crate::net::http_client()
         .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(3))
+        .redirect(crate::net::redirects(3))
         .https_only(true)
         .user_agent("Mocky Mail")
         .build()
         .map_err(|e| SyncError::Config(e.to_string()))?;
     for url in urls {
-        let Ok(response) = http.get(&url).send().await else {
+        // A domain written as an address isn't resolved, so it is checked
+        // here.
+        let Ok(url) = reqwest::Url::parse(&url) else {
+            continue;
+        };
+        if crate::net::vet_url(&url).is_err() {
+            continue;
+        }
+        let Ok(response) = http.get(url).send().await else {
             continue;
         };
         if !response.status().is_success() {

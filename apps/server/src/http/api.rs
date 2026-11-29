@@ -41,6 +41,21 @@ fn status_for(kind: &str) -> StatusCode {
     }
 }
 
+/// What every connection failure says to the browser.
+pub const CONNECT_FAILED: &str = "Couldn't connect to that server.";
+
+/// A command's error as the browser sees it. Connection and TLS failures
+/// (and the connection policy's refusals) say only [`CONNECT_FAILED`]:
+/// the host, port, TLS or greeting detail would let someone map what the
+/// server can reach. The detail goes to the server's log.
+fn shown(user_id: &str, command: &str, mut error: mail_app::AppError) -> mail_app::AppError {
+    if matches!(error.kind, "connect" | "tls") {
+        eprintln!("{command} for user {user_id}: {}", error.message);
+        CONNECT_FAILED.clone_into(&mut error.message);
+    }
+    error
+}
+
 async fn runtime(server: &Server, authed: &Authed) -> Result<Arc<UserRuntime>, ApiError> {
     server
         .user_runtime(&authed.user)
@@ -84,7 +99,10 @@ pub async fn call(
     Ok(match result {
         Ok(value) if downloads.is_empty() => ok_json(value),
         Ok(value) => Json(json!({ "ok": value, "downloads": downloads })).into_response(),
-        Err(error) => (status_for(error.kind), Json(json!({ "error": error }))).into_response(),
+        Err(error) => {
+            let error = shown(&authed.user.id, &command, error);
+            (status_for(error.kind), Json(json!({ "error": error }))).into_response()
+        }
     })
 }
 
@@ -322,6 +340,7 @@ pub async fn attachment(
         Ok(Value::String(encoded)) => encoded,
         Ok(_) => return Err(ApiError::internal("preview_attachment didn't return bytes")),
         Err(error) => {
+            let error = shown(&authed.user.id, "preview_attachment", error);
             return Ok((status_for(error.kind), Json(json!({ "error": error }))).into_response());
         }
     };

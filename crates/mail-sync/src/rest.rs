@@ -58,9 +58,9 @@ impl RestClient {
     /// # Errors
     /// When the HTTP client can't be set up.
     pub fn new(api: Api, access_token: String) -> Result<Self, SyncError> {
-        let http = Client::builder()
+        let http = crate::net::http_client()
             .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(crate::net::redirects(3))
             .user_agent("Mocky Mail")
             .build()
             .map_err(|e| SyncError::Config(e.to_string()))?;
@@ -107,6 +107,7 @@ impl RestClient {
         {
             return Err(SyncError::Config(format!("{url} isn't a secure address")));
         }
+        crate::net::vet_url(&parsed)?;
         let host = parsed.host_str().unwrap_or_default().to_owned();
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
             .map_err(|_| SyncError::Auth)?;
@@ -124,7 +125,9 @@ impl RestClient {
             request = request.header("Content-Length", "0");
         }
         let mut response = request.send().await.map_err(|e| {
-            if e.is_timeout() {
+            if let Some(blocked) = crate::error::blocked_in(&e) {
+                blocked
+            } else if e.is_timeout() {
                 SyncError::Timeout { host: host.clone() }
             } else if e.is_connect() {
                 SyncError::Connect {
