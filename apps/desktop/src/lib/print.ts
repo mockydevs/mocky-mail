@@ -72,6 +72,15 @@ export async function printMessage(api: MailApi, message: MessageDetail, allowRe
     await api.printHtml(html, message.subject || 'Email');
     return;
   }
+  await printInFrame(html);
+}
+
+/**
+ * The system print dialog for a page holding only `html`, from a hidden
+ * frame of this page; nothing in it runs scripts. The browser version's
+ * printHtml prints this way too, on phones as well.
+ */
+export async function printInFrame(html: string): Promise<void> {
   const frame = document.createElement('iframe');
   // Same origin so the page can ask the frame to print; no scripts inside it.
   frame.setAttribute('sandbox', 'allow-same-origin allow-modals');

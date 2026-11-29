@@ -15,6 +15,7 @@ pub mod ews;
 pub mod google;
 pub mod graph;
 pub mod imap;
+pub mod net;
 pub mod outgoing;
 pub mod rest;
 pub mod secrets;

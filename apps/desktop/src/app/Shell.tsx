@@ -79,6 +79,7 @@ import { Toast } from './Toast';
 import { TopBar } from './TopBar';
 import { NOTICE_MS, useToasts, type Notice } from './useToasts';
 import { CalendarScreen, preloadScreens, TasksScreen } from './screens';
+import { isWeb } from '../lib/target';
 
 type Screen =
   | { kind: 'mail' }
@@ -1551,7 +1552,7 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
       },
     });
     for (const [section, label] of SETTINGS_SECTIONS) {
-      if (section === 'automation' && phone) continue;
+      if (section === 'automation' && (phone || isWeb())) continue;
       list.push({
         id: `settings:${section}`,
         label: `${label} settings`,

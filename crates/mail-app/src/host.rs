@@ -225,6 +225,21 @@ pub trait Host: Send + Sync {
     /// Start the program again (an update was installed).
     fn restart(&self) {}
 
+    /// Google and Microsoft sign-in done by the host itself: a host that
+    /// sends the user's browser to the provider and back to a web address
+    /// of its own (the browser version's server), instead of the app
+    /// listening on a port on this computer and opening the browser with
+    /// [`Host::open_url`]. `None` (the default) uses that loopback sign-in.
+    async fn browser_sign_in(
+        &self,
+        provider: mail_auth::Provider,
+        grant: mail_auth::Grant,
+        login_hint: &str,
+    ) -> Option<Result<mail_auth::OAuthTokens, mail_auth::AuthError>> {
+        let _ = (provider, grant, login_hint);
+        None
+    }
+
     /// Google accounts can be signed in with the device's own accounts
     /// (Android), instead of in the browser.
     fn device_google(&self) -> bool {

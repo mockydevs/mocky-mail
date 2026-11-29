@@ -4,10 +4,24 @@ import type { Account } from '../../api/types';
 import { Icon, Logo, type IconName } from '../../ui/Icon';
 import { matchSystemBars } from '../../theme/useTheme';
 import { AddAccountForm } from './AddAccountForm';
+import { isWeb } from '../../lib/target';
 
-const POINTS: readonly { icon: IconName; title: string; text: string }[] = [
+interface Point {
+  icon: IconName;
+  title: string;
+  text: string;
+}
+
+const POINTS: readonly Point[] = [
   { icon: 'device', title: 'Your mail lives on this device', text: 'Read and write even without a connection.' },
   { icon: 'lock', title: 'Passwords stay in the system password store', text: 'Never saved in plain text.' },
+  { icon: 'mail', title: 'Works with any mailbox', text: 'Gmail, Outlook, or your own mail server.' },
+];
+
+/** The browser version keeps mail on its server, secrets encrypted there. */
+const WEB_POINTS: readonly Point[] = [
+  { icon: 'device', title: 'Your mail keeps syncing on the server', text: 'Sending and checking go on after you close the tab.' },
+  { icon: 'lock', title: 'Passwords are encrypted on the server', text: 'Never saved in plain text.' },
   { icon: 'mail', title: 'Works with any mailbox', text: 'Gmail, Outlook, or your own mail server.' },
 ];
 
@@ -29,7 +43,7 @@ export function Welcome({ onAdded }: { onAdded: (account: Account) => void }) {
           <h1 className="welcome__title">Welcome to Mocky Mail</h1>
           <p className="welcome__text">Add your first email account to get started.</p>
           <ul className="welcome__points">
-            {POINTS.map((point) => (
+            {(isWeb() ? WEB_POINTS : POINTS).map((point) => (
               <li key={point.icon}>
                 <Icon name={point.icon} size={20} />
                 <div>

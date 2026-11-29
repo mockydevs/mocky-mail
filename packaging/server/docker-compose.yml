@@ -1,0 +1,79 @@
+# An example: Mocky Mail in the browser behind a reverse proxy that ends TLS
+# (Traefik labels shown; Coolify adds its own).
+#
+# The master key is a Docker secret, read from a file, so it isn't in the
+# container's environment (`docker inspect` shows that) or in a .env file:
+#
+#   mkdir -p secrets && chmod 700 secrets
+#   docker run --rm mocky-mail-server generate-master-key > secrets/master_key
+#   sudo chown 10001 secrets/master_key && sudo chmod 400 secrets/master_key
+#
+# (10001 is the user the server runs as; the file is mounted as it is.)
+#
+# Keep a copy of it somewhere else too (a password manager): without it no
+# one's saved sign-ins can be read again. Never commit secrets/ (the image
+# build leaves it out, see .dockerignore).
+#
+# The rest can go in a .env file next to this one:
+#
+#   MOCKY_SERVER_PUBLIC_URL=https://mail.example.com
+#   MOCKY_SERVER_TRUSTED_PROXIES=10.0.1.0/24   # the proxy's network (below)
+#
+# Then: docker compose up -d, and invite the first user:
+#   docker compose exec mocky-mail /app/mocky-mail-server invite you@example.com
+services:
+  mocky-mail:
+    build:
+      context: ../..
+      dockerfile: packaging/server/Dockerfile
+    image: mocky-mail-server:latest
+    restart: unless-stopped
+    secrets:
+      - master_key
+    environment:
+      MOCKY_SERVER_PUBLIC_URL: ${MOCKY_SERVER_PUBLIC_URL}
+      MOCKY_SERVER_MASTER_KEY_FILE: /run/secrets/master_key
+      MOCKY_SERVER_REGISTRATION: ${MOCKY_SERVER_REGISTRATION:-invite}
+      # The reverse proxy's addresses: X-Forwarded-For is believed only from
+      # them. For Traefik (or Coolify's) in Docker, the subnet of the network
+      # they share, from `docker network inspect <network>` ("Subnet"), for
+      # example 10.0.1.0/24. Empty: the header is ignored, and everyone seems
+      # to come from the proxy (one rate limit for all).
+      MOCKY_SERVER_TRUSTED_PROXIES: ${MOCKY_SERVER_TRUSTED_PROXIES:-}
+      MOCKY_SERVER_MAX_USERS: ${MOCKY_SERVER_MAX_USERS:-100}
+      # Each user's space here (mail, uploads, downloads), MB.
+      MOCKY_SERVER_USER_QUOTA_MB: ${MOCKY_SERVER_USER_QUOTA_MB:-5120}
+      # Users' mail servers on private networks: refused unless listed here
+      # (true, or networks and host names). See docs/server.md.
+      MOCKY_SERVER_ALLOW_PRIVATE_HOSTS: ${MOCKY_SERVER_ALLOW_PRIVATE_HOSTS:-}
+      # Google and Microsoft sign-in (web clients; see docs/server.md).
+      MOCKY_MAIL_GOOGLE_CLIENT_ID: ${MOCKY_MAIL_GOOGLE_CLIENT_ID:-}
+      MOCKY_MAIL_GOOGLE_CLIENT_SECRET: ${MOCKY_MAIL_GOOGLE_CLIENT_SECRET:-}
+      MOCKY_MAIL_MS_CLIENT_ID: ${MOCKY_MAIL_MS_CLIENT_ID:-}
+      MOCKY_MAIL_MS_CLIENT_SECRET: ${MOCKY_MAIL_MS_CLIENT_SECRET:-}
+    volumes:
+      # Everyone's mail: give the volume room to grow (users x quota).
+      - mocky-mail-data:/data
+    # Only the proxy talks to it.
+    expose:
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.mocky-mail.rule: Host(`mail.example.com`)
+      traefik.http.routers.mocky-mail.entrypoints: websecure
+      traefik.http.routers.mocky-mail.tls.certresolver: letsencrypt
+      traefik.http.services.mocky-mail.loadbalancer.server.port: "8080"
+
+secrets:
+  master_key:
+    file: ./secrets/master_key
+
+volumes:
+  mocky-mail-data:

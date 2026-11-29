@@ -64,6 +64,41 @@ jobs:
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
 
+  # The browser version: mocky-mail-server and the web build of the
+  # interface it serves (built, not pushed anywhere).
+  server:
+    name: Browser version (server and web build)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server
+      - run: cargo clippy -p mocky-mail-server -p mail-auth --all-targets
+      - run: cargo test -p mocky-mail-server
+      - run: cargo build --release --locked -p mocky-mail-server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm run build:web
+        working-directory: apps/desktop
+      - name: The server starts and serves the web build
+        run: |
+          export MOCKY_SERVER_MASTER_KEY="$(target/release/mocky-mail-server generate-master-key)"
+          export MOCKY_SERVER_DATA="$RUNNER_TEMP/mocky-data" MOCKY_SERVER_WEB_DIR=apps/desktop/dist-web MOCKY_SERVER_BIND=127.0.0.1:8080
+          target/release/mocky-mail-server serve &
+          for _ in $(seq 1 30); do curl -fs http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8080/ | grep -q '<div id="root">'
+          curl -fsI http://127.0.0.1:8080/ | grep -qi "content-security-policy: default-src 'self'"
+          kill %1
+
   app:
     name: Desktop app (${{ matrix.os }})
     needs: [engine, interface]

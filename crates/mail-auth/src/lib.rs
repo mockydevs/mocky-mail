@@ -6,6 +6,7 @@ use base64::{
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -53,7 +54,7 @@ impl Provider {
         }
     }
     fn config(self) -> Result<Config<'static>, AuthError> {
-        let (id, secret, authority, token, scope, host) = match self {
+        let (built_id, built_secret, authority, token, scope, host) = match self {
             Self::Google => (
                 option_env!("MOCKY_MAIL_GOOGLE_CLIENT_ID"),
                 option_env!("MOCKY_MAIL_GOOGLE_CLIENT_SECRET"),
@@ -71,6 +72,14 @@ impl Provider {
                 "localhost",
             ),
         };
+        // Registered when the program started (the browser version's
+        // server): only those, never the ones built in for the desktop.
+        let (id, secret) = match REGISTERED.get() {
+            Some(registered) => registered.for_provider(self).map_or((None, None), |r| {
+                (Some(r.client_id.as_str()), r.client_secret.as_deref())
+            }),
+            None => (built_id, built_secret),
+        };
         if self == Self::Google && secret.is_none_or(str::is_empty) {
             return Err(AuthError::NotConfigured(self));
         }
@@ -86,6 +95,62 @@ impl Provider {
         })
     }
 }
+/// An OAuth client registration given when the program starts, used
+/// instead of the one built in: the browser version's server reads its
+/// own from the environment, because a web client (with its own redirect
+/// address and secret) is registered apart from the desktop one.
+#[derive(Clone, Default)]
+pub struct ClientRegistration {
+    /// The client id.
+    pub client_id: String,
+    /// The client secret (Google always; Microsoft for a web client).
+    pub client_secret: Option<String>,
+}
+
+impl std::fmt::Debug for ClientRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRegistration")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &self.client_secret.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+/// The registrations given at start-up, per provider.
+struct Registered {
+    google: Option<ClientRegistration>,
+    microsoft: Option<ClientRegistration>,
+}
+
+impl Registered {
+    fn for_provider(&self, provider: Provider) -> Option<&ClientRegistration> {
+        match provider {
+            Provider::Google => self.google.as_ref(),
+            Provider::Microsoft => self.microsoft.as_ref(),
+        }
+        .filter(|r| !r.client_id.is_empty())
+    }
+}
+
+static REGISTERED: OnceLock<Registered> = OnceLock::new();
+
+/// Use these client registrations instead of the ones built in, for the
+/// rest of the program's life (a provider left `None` is not configured).
+/// `false` when registrations were already given.
+pub fn register_clients(
+    google: Option<ClientRegistration>,
+    microsoft: Option<ClientRegistration>,
+) -> bool {
+    REGISTERED.set(Registered { google, microsoft }).is_ok()
+}
+
+/// Whether sign-in with this provider is set up (a client id, and for
+/// Google its secret).
+#[must_use]
+pub fn configured(provider: Provider) -> bool {
+    provider.config().is_ok()
+}
+
 struct Config<'a> {
     id: &'a str,
     secret: Option<&'a str>,
@@ -351,7 +416,7 @@ fn admin_consent(description: Option<&str>) -> AuthError {
 /// this build has no Microsoft registration.
 #[must_use]
 pub fn admin_consent_url(tenant: Option<&str>) -> Option<String> {
-    let client_id = option_env!("MOCKY_MAIL_MS_CLIENT_ID").filter(|id| !id.is_empty())?;
+    let client_id = Provider::Microsoft.config().ok()?.id;
     Some(admin_consent_url_for(client_id, tenant))
 }
 
@@ -377,6 +442,12 @@ fn callback(line: &str, expected: &str) -> Option<Result<String, AuthError>> {
     }
     let path = words.next()?;
     let query = path.strip_prefix("/?")?;
+    callback_query(query, expected)
+}
+
+/// The code (or the refusal) in the query a sign-in comes back with, when
+/// its `state` is `expected`; `None` for anything else.
+fn callback_query(query: &str, expected: &str) -> Option<Result<String, AuthError>> {
     let mut state = None;
     let mut code = None;
     let mut error = None;
@@ -474,6 +545,57 @@ async fn authorize_with_options(
     );
     let verifier = nonce()?;
     let state = nonce()?;
+    let url = sign_in_url(
+        provider,
+        cfg,
+        &SignInParams {
+            login_hint,
+            incremental,
+            redirect: &redirect,
+            state: &state,
+            verifier: &verifier,
+        },
+    )?;
+    if !open_browser(url.as_str()) {
+        return Err(AuthError::Browser);
+    }
+    let code = timeout(Duration::from_mins(5), wait_code(&listener, &state))
+        .await
+        .map_err(|_| AuthError::Timeout)??;
+    exchange(
+        cfg,
+        vec![
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", &redirect),
+            ("code_verifier", &verifier),
+        ],
+    )
+    .await
+}
+
+/// What goes into a sign-in page's address besides the client.
+struct SignInParams<'a> {
+    login_hint: &'a str,
+    incremental: bool,
+    redirect: &'a str,
+    state: &'a str,
+    verifier: &'a str,
+}
+
+/// The provider's sign-in page, with PKCE (S256).
+fn sign_in_url(
+    provider: Provider,
+    cfg: &Config<'_>,
+    params: &SignInParams<'_>,
+) -> Result<Url, AuthError> {
+    let SignInParams {
+        login_hint,
+        incremental,
+        redirect,
+        state,
+        verifier,
+    } = *params;
     let mut url = Url::parse(cfg.authority).map_err(|_| AuthError::Protocol)?;
     {
         let mut q = url.query_pairs_mut();
@@ -481,9 +603,9 @@ async fn authorize_with_options(
             ("client_id", cfg.id),
             ("response_type", "code"),
             ("scope", cfg.scope),
-            ("redirect_uri", &redirect),
-            ("state", &state),
-            ("code_challenge", &challenge(&verifier)),
+            ("redirect_uri", redirect),
+            ("state", state),
+            ("code_challenge", &challenge(verifier)),
             ("code_challenge_method", "S256"),
         ]);
         if !login_hint.is_empty() {
@@ -501,22 +623,124 @@ async fn authorize_with_options(
             q.append_pair("prompt", "select_account");
         }
     }
-    if !open_browser(url.as_str()) {
-        return Err(AuthError::Browser);
+    Ok(url)
+}
+
+/// What a browser sign-in asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Grant {
+    /// Mail (IMAP and SMTP), keeping these permissions granted before
+    /// (see [`authorize_keeping`]).
+    Mail {
+        /// Scopes granted before that must not be dropped.
+        keep: Vec<String>,
+    },
+    /// Calendar, contacts, tasks and automatic replies (see
+    /// [`authorize_calendar_and_contacts`]).
+    CalendarAndContacts,
+}
+
+/// A browser sign-in that comes back to a web page of the program's own
+/// (`redirect_uri`) instead of a port on this computer: the browser
+/// version's server sends the user's browser to [`WebSignIn::url`], then
+/// hands the query its callback page receives to [`WebSignIn::code_from`]
+/// and the code to [`WebSignIn::finish`]. PKCE and `state` as in the
+/// desktop flow. Holds the PKCE verifier, so it has no `Debug`.
+pub struct WebSignIn {
+    provider: Provider,
+    /// The provider's sign-in page to send the browser to.
+    pub url: String,
+    /// The `state` the callback must carry (random, 256 bits).
+    pub state: String,
+    verifier: String,
+    redirect: String,
+}
+
+impl WebSignIn {
+    /// Start a sign-in that returns to `redirect_uri`.
+    ///
+    /// # Errors
+    /// [`AuthError::NotConfigured`] without a client registration.
+    pub fn start(
+        provider: Provider,
+        grant: &Grant,
+        login_hint: &str,
+        redirect_uri: &str,
+    ) -> Result<Self, AuthError> {
+        let base = provider.config()?;
+        let (scope, incremental) = match grant {
+            Grant::Mail { keep } => {
+                let scope = mail_scope_with(provider, base.scope, keep);
+                let incremental = scope != base.scope;
+                (scope, incremental)
+            }
+            Grant::CalendarAndContacts => (extra_scope(provider, base.scope), true),
+        };
+        let cfg = Config {
+            scope: &scope,
+            ..base
+        };
+        let verifier = nonce()?;
+        let state = nonce()?;
+        let url = sign_in_url(
+            provider,
+            &cfg,
+            &SignInParams {
+                login_hint,
+                incremental,
+                redirect: redirect_uri,
+                state: &state,
+                verifier: &verifier,
+            },
+        )?;
+        Ok(Self {
+            provider,
+            url: url.into(),
+            state,
+            verifier,
+            redirect: redirect_uri.to_owned(),
+        })
     }
-    let code = timeout(Duration::from_mins(5), wait_code(&listener, &state))
+
+    /// The provider this sign-in is with.
+    #[must_use]
+    pub const fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    /// The code (or the provider's refusal) in the query the callback page
+    /// received; `None` when the query isn't this sign-in's (wrong or
+    /// missing `state`, repeated fields).
+    #[must_use]
+    pub fn code_from(&self, query: &str) -> Option<Result<String, AuthError>> {
+        callback_query(query, &self.state)
+    }
+
+    /// Exchange the code for tokens.
+    ///
+    /// # Errors
+    /// As [`authorize`].
+    pub async fn finish(&self, code: &str) -> Result<OAuthTokens, AuthError> {
+        let cfg = self.provider.config()?;
+        exchange(
+            &cfg,
+            vec![
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", &self.redirect),
+                ("code_verifier", &self.verifier),
+            ],
+        )
         .await
-        .map_err(|_| AuthError::Timeout)??;
-    exchange(
-        cfg,
-        vec![
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("redirect_uri", &redirect),
-            ("code_verifier", &verifier),
-        ],
-    )
-    .await
+    }
+}
+
+/// The `state` in a callback query, for finding the sign-in it belongs to.
+#[must_use]
+pub fn state_in(query: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
 }
 /// Refresh a grant; an omitted replacement refresh token means keep the current one.
 ///
@@ -1017,5 +1241,70 @@ mod tests {
             mock_exchange("200 OK", "{}").await,
             Err(AuthError::Protocol)
         ));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod web_tests {
+    use super::*;
+
+    #[test]
+    fn a_web_sign_in_returns_to_its_own_page_with_pkce() {
+        let cfg = Config {
+            id: "web-client",
+            secret: Some("s"),
+            authority: "https://sign-in.invalid/authorize",
+            token: "https://sign-in.invalid/token",
+            scope: "email",
+            host: "127.0.0.1",
+        };
+        let url = sign_in_url(
+            Provider::Microsoft,
+            &cfg,
+            &SignInParams {
+                login_hint: "",
+                incremental: false,
+                redirect: "https://mail.example.com/oauth/callback",
+                state: "st",
+                verifier: "v",
+            },
+        )
+        .unwrap();
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let get = |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(
+            get("redirect_uri"),
+            Some("https://mail.example.com/oauth/callback")
+        );
+        assert_eq!(get("state"), Some("st"));
+        assert_eq!(get("code_challenge_method"), Some("S256"));
+        assert_eq!(get("code_challenge"), Some(challenge("v").as_str()));
+        assert_eq!(get("login_hint"), None);
+    }
+
+    #[test]
+    fn the_callback_query_must_carry_the_state() {
+        assert_eq!(
+            callback_query("state=abc&code=c1", "abc"),
+            Some(Ok("c1".to_owned()))
+        );
+        assert_eq!(callback_query("state=other&code=c1", "abc"), None);
+        assert_eq!(callback_query("code=c1", "abc"), None);
+        assert_eq!(callback_query("state=abc&code=a&code=b", "abc"), None);
+        assert_eq!(
+            callback_query("state=abc&error=access_denied", "abc"),
+            Some(Err(AuthError::Denied))
+        );
+        assert_eq!(state_in("code=c&state=abc").as_deref(), Some("abc"));
+        assert_eq!(state_in("code=c"), None);
     }
 }
