@@ -1,0 +1,65 @@
+/* The browser version's own screens: sign-in and Settings › Your sign-in. */
+
+.web-account {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.web-account__who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.web-account__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 420px;
+}
+
+.web-account__title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.web-account__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.web-account__qr {
+  /* Dark modules on white, whatever the theme, so phones can read it. */
+  background: #fff;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.web-account__secret {
+  word-break: break-all;
+  user-select: all;
+}
+
+.web-account__codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 16px;
+  padding: 12px 16px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.web-signin .account-form__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}

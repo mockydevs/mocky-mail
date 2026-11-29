@@ -19,6 +19,8 @@ import { SecuritySection } from '../security/SecuritySection';
 import { ImportExportSection } from '../files/ImportExportSection';
 import { AdminConsentPanel } from '../accounts/AdminConsent';
 import { AutomationSection } from './AutomationSection';
+import { isWeb } from '../../lib/target';
+import { WebAccountSection } from '../../web/WebAccountSection';
 
 const MARK_READ: readonly [MarkReadSetting, string][] = [
   ['open', 'Mark as read as soon as I open a message'],
@@ -484,7 +486,9 @@ export function SettingsView({
             </div>
           )}
 
-          {!phone && <AutomationSection settings={settings} onChange={onChange} />}
+          {!phone && !isWeb() && <AutomationSection settings={settings} onChange={onChange} />}
+
+          {isWeb() && <WebAccountSection />}
 
           <section className="settings__group settings__group--wide" aria-labelledby={`${id}-accounts`} data-section="accounts">
             <h2 id={`${id}-accounts`} className="settings__legend">
