@@ -2,6 +2,7 @@
 //! enrolled), sign out, change password, enrol and remove TOTP.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -113,9 +114,8 @@ pub async fn register(
     let key = format!("register:{address}");
     server
         .register_limiter
-        .check(&key, now)
+        .hit(&key, now)
         .map_err(ApiError::too_many)?;
-    server.register_limiter.fail(&key, now);
     let email = clean_email(&input.email)
         .ok_or_else(|| ApiError::invalid("Enter a valid email address."))?;
     passwords::check_new(&input.password).map_err(ApiError::invalid)?;
@@ -166,9 +166,11 @@ async fn make_user(
     email: &str,
     password: String,
 ) -> Result<Option<User>, ApiError> {
+    let permit = hashing(server).await?;
     let hash = passwords::hash_async(password, server.config.argon2_kib)
         .await
         .map_err(ApiError::internal)?;
+    drop(permit);
     let id = crypto::hex_id()?;
     let key = crypto::DataKey::generate()?;
     let wrapped = server.config.master_key.wrap(&id, &key)?;
@@ -191,6 +193,26 @@ fn account_key(email: &str) -> String {
     format!("account:{}", email.trim().to_lowercase())
 }
 
+/// How long a sign-in waits for a turn at password hashing.
+const HASH_WAIT: Duration = Duration::from_secs(2);
+
+/// A turn at password hashing (at most [`crate::hashing_permits`] at
+/// once); after [`HASH_WAIT`] without one, the request is turned away
+/// rather than queued.
+async fn hashing(server: &Server) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
+    match tokio::time::timeout(HASH_WAIT, server.hashing.acquire()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(ApiError {
+            retry_after: Some(HASH_WAIT.as_secs()),
+            ..ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "auth",
+                "Too many sign-in attempts, try again shortly.",
+            )
+        }),
+    }
+}
+
 /// `POST /api/auth/login`.
 pub async fn login(
     State(server): State<Arc<Server>>,
@@ -202,13 +224,15 @@ pub async fn login(
     let now = now();
     let address_key = format!("address:{address}");
     let account = account_key(&input.email);
-    server
+    // Counted before the password is checked, so attempts sent at once
+    // can't all get through before the first failure is recorded.
+    let address_try = server
         .address_limiter
-        .check(&address_key, now)
+        .attempt(&address_key, now)
         .map_err(ApiError::too_many)?;
-    server
+    let account_try = server
         .account_limiter
-        .check(&account, now)
+        .attempt(&account, now)
         .map_err(ApiError::too_many)?;
     let user = match clean_email(&input.email) {
         Some(email) if input.password.len() <= passwords::MAX_LEN => {
@@ -216,22 +240,27 @@ pub async fn login(
         }
         _ => None,
     };
-    let right = passwords::verify_async(
-        input.password,
-        user.as_ref().map(|u| u.password_hash.clone()),
-        server.config.argon2_kib,
-    )
-    .await;
+    // No such account: the dummy hash, made with the same cost, so the
+    // answer takes as long.
+    let stored = user
+        .as_ref()
+        .map_or_else(|| server.dummy_hash.clone(), |u| u.password_hash.clone());
+    let permit = hashing(&server).await?;
+    let right = passwords::verify_async(input.password, stored).await;
+    drop(permit);
     let Some(user) = user.filter(|_| right) else {
-        server.address_limiter.fail(&address_key, now);
-        server.account_limiter.fail(&account, now);
+        let _ = address_try.failed(now);
+        let _ = account_try.failed(now);
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "auth",
             "That email address and password don't match an account here.",
         ));
     };
+    address_try.passed();
     if user.totp.is_some() {
+        // The account's failures stay until the code is right too.
+        account_try.passed();
         let (id, row) = new_session(&server, &user.id, Stage::Totp)?;
         let mut response = Json(json!({
             "signedIn": false,
@@ -246,7 +275,7 @@ pub async fn login(
         );
         return Ok(response);
     }
-    server.account_limiter.succeed(&account);
+    account_try.succeeded();
     if let Err(error) = server.user_runtime(&user).await {
         eprintln!("{error}");
     }
@@ -302,20 +331,25 @@ pub async fn totp(
     let now = now();
     let account = account_key(&half.user.email);
     let address_key = format!("address:{address}");
-    server
+    let address_try = server
+        .address_limiter
+        .attempt(&address_key, now)
+        .map_err(ApiError::too_many)?;
+    let account_try = server
         .account_limiter
-        .check(&account, now)
+        .attempt(&account, now)
         .map_err(ApiError::too_many)?;
     if !second_factor(&server, &half.user, &input.code)? {
-        server.account_limiter.fail(&account, now);
-        server.address_limiter.fail(&address_key, now);
+        let _ = account_try.failed(now);
+        let _ = address_try.failed(now);
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "auth",
             "That code isn't right. Check your authenticator app and try again.",
         ));
     }
-    server.account_limiter.succeed(&account);
+    address_try.passed();
+    account_try.succeeded();
     // A new session id once fully signed in.
     server.db.delete_session(&half.session.id_hash)?;
     let user = server
@@ -348,21 +382,23 @@ pub async fn logout(
 async fn check_password(server: &Server, user: &User, password: String) -> Result<(), ApiError> {
     let now = now();
     let account = account_key(&user.email);
-    server
+    let account_try = server
         .account_limiter
-        .check(&account, now)
+        .attempt(&account, now)
         .map_err(ApiError::too_many)?;
-    if password.len() > passwords::MAX_LEN
-        || !passwords::verify_async(
-            password,
-            Some(user.password_hash.clone()),
-            server.config.argon2_kib,
-        )
-        .await
-    {
-        server.account_limiter.fail(&account, now);
+    let right = if password.len() > passwords::MAX_LEN {
+        false
+    } else {
+        let permit = hashing(server).await?;
+        let right = passwords::verify_async(password, user.password_hash.clone()).await;
+        drop(permit);
+        right
+    };
+    if !right {
+        let _ = account_try.failed(now);
         return Err(ApiError::forbidden("Your current password isn't right."));
     }
+    account_try.passed();
     Ok(())
 }
 
@@ -383,9 +419,11 @@ pub async fn change_password(
     let input: PasswordInput = json_body(&headers, &body)?;
     passwords::check_new(&input.next).map_err(ApiError::invalid)?;
     check_password(&server, &authed.user, input.current).await?;
+    let permit = hashing(&server).await?;
     let hash = passwords::hash_async(input.next, server.config.argon2_kib)
         .await
         .map_err(ApiError::internal)?;
+    drop(permit);
     server.db.set_password(&authed.user.id, &hash)?;
     server.db.delete_user_sessions(&authed.user.id, None)?;
     signed_in(&server, &authed.user)
@@ -473,12 +511,16 @@ pub async fn totp_disable(
 ) -> Result<Response, ApiError> {
     let input: DisableInput = json_body(&headers, &body)?;
     check_password(&server, &authed.user, input.password).await?;
+    let now = now();
+    let account_try = server
+        .account_limiter
+        .attempt(&account_key(&authed.user.email), now)
+        .map_err(ApiError::too_many)?;
     if !second_factor(&server, &authed.user, &input.code)? {
-        server
-            .account_limiter
-            .fail(&account_key(&authed.user.email), now());
+        let _ = account_try.failed(now);
         return Err(ApiError::forbidden("That code isn't right."));
     }
+    account_try.passed();
     server.db.set_totp(&authed.user.id, None, &[], 0)?;
     Ok(Json(json!({ "ok": true })).into_response())
 }

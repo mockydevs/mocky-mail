@@ -10,7 +10,7 @@
 mod api;
 mod auth;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Request, State};
@@ -379,10 +379,66 @@ impl FromRequestParts<Arc<Server>> for HalfSignedIn {
     }
 }
 
-/// The client's address, for rate limits: the connection's, or behind a
-/// trusted proxy the last `X-Forwarded-For` entry.
+/// The client's address, for rate limits: the connection's, or, when the
+/// connection comes from a trusted proxy, the right-most `X-Forwarded-For`
+/// entry that isn't one (looking at most `MOCKY_SERVER_PROXY_HOPS` entries
+/// back). IPv6 clients are counted by their /64, which one person usually
+/// has whole.
 #[derive(Debug, Clone)]
 pub struct ClientAddress(pub String);
+
+/// Who sent a request: `peer` (the TCP connection), believing the
+/// `forwarded` (`X-Forwarded-For`) entries only as far as they come
+/// through `trusted` proxies, at most `hops` of them.
+#[must_use]
+pub fn client_address(
+    peer: IpAddr,
+    forwarded: &[&str],
+    trusted: &[mail_sync::net::Cidr],
+    hops: usize,
+) -> IpAddr {
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|net| net.contains(ip));
+    let mut client = mail_sync::net::canonical(peer);
+    if !is_trusted(client) {
+        return client;
+    }
+    let entries = forwarded
+        .iter()
+        .flat_map(|header| header.split(','))
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    for entry in entries.iter().rev().take(hops) {
+        let Some(ip) = forwarded_ip(entry) else {
+            break;
+        };
+        client = mail_sync::net::canonical(ip);
+        if !is_trusted(client) {
+            break;
+        }
+    }
+    client
+}
+
+/// An `X-Forwarded-For` entry's address (`1.2.3.4`, `1.2.3.4:5678`,
+/// `[2001:db8::1]:443`, `2001:db8::1`).
+fn forwarded_ip(entry: &str) -> Option<IpAddr> {
+    if let Ok(ip) = entry.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    entry.parse::<SocketAddr>().ok().map(|a| a.ip())
+}
+
+/// The rate-limit key for an address: IPv6 by its /64.
+#[must_use]
+pub fn address_key(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+    }
+}
 
 impl FromRequestParts<Arc<Server>> for ClientAddress {
     type Rejection = std::convert::Infallible;
@@ -391,22 +447,26 @@ impl FromRequestParts<Arc<Server>> for ClientAddress {
         parts: &mut Parts,
         server: &Arc<Server>,
     ) -> Result<Self, Self::Rejection> {
-        if server.config.trust_proxy
-            && let Some(forwarded) = parts
-                .headers
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.rsplit(',').next())
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-        {
-            return Ok(Self(forwarded.to_owned()));
-        }
-        let peer = parts
+        let Some(peer) = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map_or_else(|| "unknown".to_owned(), |c| c.0.ip().to_string());
-        Ok(Self(peer))
+            .map(|c| c.0.ip())
+        else {
+            return Ok(Self("unknown".to_owned()));
+        };
+        let forwarded: Vec<&str> = parts
+            .headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        let client = client_address(
+            peer,
+            &forwarded,
+            &server.config.trusted_proxies,
+            server.config.proxy_hops,
+        );
+        Ok(Self(address_key(client)))
     }
 }
 
@@ -617,5 +677,57 @@ mod tests {
         ] {
             assert_eq!(clean_email(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn forwarded_addresses_are_believed_only_from_trusted_proxies() {
+        use mail_sync::net::Cidr;
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let proxy = [Cidr::parse("10.0.1.0/24").unwrap()];
+        // Not from a proxy: the header is the client's own claim.
+        assert_eq!(
+            client_address(ip("203.0.113.5"), &["1.1.1.1"], &proxy, 1),
+            ip("203.0.113.5")
+        );
+        // From the proxy: the entry it added (the right-most), not one the
+        // client wrote in front of it.
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &["6.6.6.6, 198.51.100.9"], &proxy, 1),
+            ip("198.51.100.9")
+        );
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &["6.6.6.6", "198.51.100.9:4711"], &proxy, 1),
+            ip("198.51.100.9")
+        );
+        // Two proxies (a CDN in front): only with two hops, and only past
+        // addresses that are proxies too.
+        let two = [
+            Cidr::parse("10.0.1.0/24").unwrap(),
+            Cidr::parse("173.245.48.0/20").unwrap(),
+        ];
+        let chain = ["6.6.6.6, 198.51.100.9, 173.245.48.10"];
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &chain, &two, 1),
+            ip("173.245.48.10")
+        );
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &chain, &two, 3),
+            ip("198.51.100.9")
+        );
+        // Nothing trusted by default; no header or a broken one: the proxy.
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &["198.51.100.9"], &[], 1),
+            ip("10.0.1.7")
+        );
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &[], &proxy, 1),
+            ip("10.0.1.7")
+        );
+        assert_eq!(
+            client_address(ip("10.0.1.7"), &["not an address"], &proxy, 1),
+            ip("10.0.1.7")
+        );
+        assert_eq!(address_key(ip("198.51.100.9")), "198.51.100.9");
+        assert_eq!(address_key(ip("2001:db8:1:2:3:4:5:6")), "2001:db8:1:2::/64");
     }
 }

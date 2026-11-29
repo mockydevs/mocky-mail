@@ -911,3 +911,57 @@ async fn mail_servers_on_the_servers_own_network_are_refused() {
         .json();
     assert_eq!(listed["ok"], json!([]));
 }
+
+#[tokio::test]
+async fn wrong_passwords_sent_at_once_are_not_all_checked() {
+    let server = std::sync::Arc::new(start("race", |_| {}));
+    register(&server, "ann@example.com").await;
+    let tries: Vec<_> = (0..30)
+        .map(|_| {
+            let server = std::sync::Arc::clone(&server);
+            tokio::spawn(async move {
+                login(&server, "ann@example.com", "wrong password!")
+                    .await
+                    .1
+                    .status
+            })
+        })
+        .collect();
+    let mut checked = 0;
+    let mut turned_away = 0;
+    for status in futures::future::join_all(tries).await {
+        match status.unwrap() {
+            StatusCode::UNAUTHORIZED => checked += 1,
+            StatusCode::TOO_MANY_REQUESTS => turned_away += 1,
+            other => panic!("{other}"),
+        }
+    }
+    // The five free tries and the one that locks, however many came at once.
+    assert!(checked <= 6, "{checked} wrong passwords were checked");
+    assert_eq!(checked + turned_away, 30);
+    let (_, locked) = login(&server, "ann@example.com", PASSWORD).await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn sign_ins_are_turned_away_when_hashing_is_busy() {
+    let server = start("busy", |_| {});
+    register(&server, "ann@example.com").await;
+    // Every turn at hashing taken (as by a flood of sign-ins).
+    let all = server
+        .server
+        .hashing
+        .acquire_many(u32::try_from(mocky_mail_server::hashing_permits()).unwrap())
+        .await
+        .unwrap();
+    let (_, busy) = login(&server, "ann@example.com", PASSWORD).await;
+    assert_eq!(busy.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        busy.json()["error"]["message"],
+        "Too many sign-in attempts, try again shortly."
+    );
+    drop(all);
+    // Not counted as a failure: the right password works straight after.
+    let (_, fine) = login(&server, "ann@example.com", PASSWORD).await;
+    assert_eq!(fine.status, StatusCode::OK);
+}

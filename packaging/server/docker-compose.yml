@@ -19,7 +19,9 @@ services:
       MOCKY_SERVER_PUBLIC_URL: ${MOCKY_SERVER_PUBLIC_URL}
       MOCKY_SERVER_MASTER_KEY: ${MOCKY_SERVER_MASTER_KEY}
       MOCKY_SERVER_REGISTRATION: ${MOCKY_SERVER_REGISTRATION:-invite}
-      MOCKY_SERVER_TRUST_PROXY: "true"
+      # The proxy network: X-Forwarded-For is believed only from it. Find it
+      # with `docker network inspect <proxy network>` (Coolify: "coolify").
+      MOCKY_SERVER_TRUSTED_PROXIES: ${MOCKY_SERVER_TRUSTED_PROXIES:-}
       MOCKY_SERVER_MAX_USERS: ${MOCKY_SERVER_MAX_USERS:-100}
       # Google and Microsoft sign-in (web clients; see docs/server.md).
       MOCKY_MAIL_GOOGLE_CLIENT_ID: ${MOCKY_MAIL_GOOGLE_CLIENT_ID:-}

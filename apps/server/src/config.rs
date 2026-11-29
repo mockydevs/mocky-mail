@@ -87,9 +87,14 @@ pub struct Config {
     /// Send `Strict-Transport-Security` (`MOCKY_SERVER_HSTS`; on when the
     /// public address is https).
     pub hsts: bool,
-    /// Take the client's address from the last `X-Forwarded-For` entry
-    /// (`MOCKY_SERVER_TRUST_PROXY`), for rate limits behind a reverse proxy.
-    pub trust_proxy: bool,
+    /// The reverse proxies in front of the server
+    /// (`MOCKY_SERVER_TRUSTED_PROXIES`, networks; none by default):
+    /// `X-Forwarded-For` is believed only from a connection that comes
+    /// from one of them.
+    pub trusted_proxies: Vec<Cidr>,
+    /// How many `X-Forwarded-For` entries, from the right, may be proxies
+    /// (`MOCKY_SERVER_PROXY_HOPS`, default 1).
+    pub proxy_hops: usize,
     /// Google web client (`MOCKY_MAIL_GOOGLE_CLIENT_ID`/`_SECRET`).
     pub google: Option<OAuthClient>,
     /// Microsoft web client (`MOCKY_MAIL_MS_CLIENT_ID`/`_SECRET`).
@@ -196,7 +201,8 @@ struct FileConfig {
     stop_after_hours: Option<u64>,
     max_upload_mb: Option<u64>,
     hsts: Option<bool>,
-    trust_proxy: Option<bool>,
+    trusted_proxies: Option<FlagOrList>,
+    proxy_hops: Option<u64>,
     google_client_id: Option<String>,
     google_client_secret: Option<String>,
     ms_client_id: Option<String>,
@@ -327,7 +333,22 @@ impl Config {
         )?
         .saturating_mul(1024 * 1024);
         let hsts = flag("MOCKY_SERVER_HSTS", file.hsts)?.unwrap_or(public_url.scheme() == "https");
-        let trust_proxy = flag("MOCKY_SERVER_TRUST_PROXY", file.trust_proxy)?.unwrap_or(false);
+        if flag("MOCKY_SERVER_TRUST_PROXY", None)? == Some(true) {
+            return Err("MOCKY_SERVER_TRUST_PROXY is replaced by MOCKY_SERVER_TRUSTED_PROXIES: set it to your reverse proxy's addresses (for Coolify or Traefik in Docker, the proxy network, like 10.0.1.0/24).".to_owned());
+        }
+        let mut trusted_proxies = Vec::new();
+        let proxies_text = env("MOCKY_SERVER_TRUSTED_PROXIES")
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| file.trusted_proxies.as_ref().map(FlagOrList::text))
+            .unwrap_or_default();
+        for item in items(&proxies_text) {
+            trusted_proxies.push(Cidr::parse(item).ok_or_else(|| {
+                format!("MOCKY_SERVER_TRUSTED_PROXIES: {item:?} isn't an address or network (like 10.0.1.0/24)")
+            })?);
+        }
+        let proxy_hops = usize::try_from(number("MOCKY_SERVER_PROXY_HOPS", file.proxy_hops, 1)?)
+            .unwrap_or(usize::MAX)
+            .clamp(1, 10);
 
         let list = |var: &str, from_file: Option<&FlagOrList>| {
             env(var)
@@ -382,7 +403,8 @@ impl Config {
             stop_after_secs,
             max_upload_bytes,
             hsts,
-            trust_proxy,
+            trusted_proxies,
+            proxy_hops,
             google,
             microsoft,
             argon2_kib: ARGON2_KIB,
@@ -410,7 +432,8 @@ impl Config {
             stop_after_secs: 3600,
             max_upload_bytes: 1024 * 1024,
             hsts: true,
-            trust_proxy: false,
+            trusted_proxies: Vec::new(),
+            proxy_hops: 1,
             google: None,
             microsoft: None,
             argon2_kib: 64,
@@ -472,7 +495,7 @@ mod tests {
         assert_eq!(config.registration, Registration::Invite);
         assert_eq!(config.bind.port(), 8080);
         assert!(!config.hsts);
-        assert!(!config.trust_proxy);
+        assert!(config.trusted_proxies.is_empty());
         assert_eq!(config.max_upload_bytes, 100 * 1024 * 1024);
         let https = load(&[
             ("MOCKY_SERVER_MASTER_KEY", KEY),
@@ -563,5 +586,31 @@ mod tests {
             flag.allow_private_hosts,
             Some(FlagOrList::Flag(true))
         ));
+    }
+
+    #[test]
+    fn proxies_are_trusted_only_when_listed() {
+        let config = load(&[
+            ("MOCKY_SERVER_MASTER_KEY", KEY),
+            ("MOCKY_SERVER_TRUSTED_PROXIES", "10.0.1.0/24, 172.18.0.2"),
+            ("MOCKY_SERVER_PROXY_HOPS", "2"),
+        ])
+        .unwrap();
+        assert_eq!(config.trusted_proxies.len(), 2);
+        assert_eq!(config.proxy_hops, 2);
+        assert!(
+            load(&[
+                ("MOCKY_SERVER_MASTER_KEY", KEY),
+                ("MOCKY_SERVER_TRUSTED_PROXIES", "traefik")
+            ])
+            .is_err()
+        );
+        // The old all-or-nothing switch is refused with what to use instead.
+        let old = load(&[
+            ("MOCKY_SERVER_MASTER_KEY", KEY),
+            ("MOCKY_SERVER_TRUST_PROXY", "true"),
+        ])
+        .unwrap_err();
+        assert!(old.contains("MOCKY_SERVER_TRUSTED_PROXIES"), "{old}");
     }
 }

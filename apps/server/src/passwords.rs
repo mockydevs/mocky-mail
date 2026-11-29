@@ -65,20 +65,22 @@ pub async fn hash_async(password: String, memory_kib: u32) -> Result<String, Str
         .map_err(|e| e.to_string())?
 }
 
-/// Verify on a blocking thread. With no stored hash (no such user) a
-/// dummy hash is checked, so the answer takes as long either way.
-pub async fn verify_async(password: String, stored: Option<String>, memory_kib: u32) -> bool {
-    tokio::task::spawn_blocking(move || {
-        if let Some(stored) = stored {
-            return verify(&password, &stored);
-        }
-        if let Ok(dummy) = hash("not the password", memory_kib) {
-            let _ = verify(&password, &dummy);
-        }
-        false
-    })
-    .await
-    .unwrap_or(false)
+/// Verify on a blocking thread. For an address with no account, pass the
+/// server's [`dummy`] hash (made at start-up with the same cost) and ignore
+/// the answer: the check then takes as long as a real one.
+pub async fn verify_async(password: String, stored: String) -> bool {
+    tokio::task::spawn_blocking(move || verify(&password, &stored))
+        .await
+        .unwrap_or(false)
+}
+
+/// A hash of a random password, to check unknown addresses against.
+///
+/// # Errors
+/// As [`hash`].
+pub fn dummy(memory_kib: u32) -> Result<String, String> {
+    let secret = crate::crypto::token().map_err(|e| e.to_string())?;
+    hash(&secret, memory_kib)
 }
 
 #[cfg(test)]
@@ -94,6 +96,16 @@ mod tests {
         assert!(verify("correct horse battery", &one));
         assert!(!verify("correct horse batterY", &one));
         assert!(!verify("anything", "not a hash"));
+    }
+
+    #[test]
+    fn the_dummy_hash_costs_what_a_real_one_does() {
+        let dummy = dummy(64).unwrap();
+        // Same algorithm and parameters as a real hash, so checking it
+        // takes as long.
+        assert!(dummy.starts_with("$argon2id$v=19$m=64,t=2,p=1$"));
+        assert!(!verify("", &dummy));
+        assert!(!verify("not the password", &dummy));
     }
 
     #[test]

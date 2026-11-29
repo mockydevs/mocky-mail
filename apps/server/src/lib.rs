@@ -56,6 +56,20 @@ pub struct Server {
     pub oauth: Arc<OAuthFlows>,
     /// One-time download tokens.
     pub downloads: Arc<Downloads>,
+    /// Checked for addresses with no account, so they take as long.
+    pub dummy_hash: String,
+    /// Password hashing at once (twice the processors, at least two);
+    /// past that, sign-ins wait briefly and are then turned away.
+    pub hashing: tokio::sync::Semaphore,
+}
+
+/// How many password hashes may be worked on at once.
+#[must_use]
+pub fn hashing_permits() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .saturating_mul(2)
+        .max(2)
 }
 
 impl Server {
@@ -86,7 +100,10 @@ impl Server {
             registration(&config.google),
             registration(&config.microsoft),
         );
+        let dummy_hash = passwords::dummy(config.argon2_kib)?;
         Ok(Arc::new(Self {
+            dummy_hash,
+            hashing: tokio::sync::Semaphore::new(hashing_permits()),
             config,
             db,
             account_limiter: Limiter::new(Policy::ACCOUNT),
