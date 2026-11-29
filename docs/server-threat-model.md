@@ -45,7 +45,10 @@ changes who can get at it.
   single-use, bound to one address, expiring, stored hashed.
 - Password hashing is bounded: at most twice the processor count at once;
   a sign-in that can't get a turn within two seconds is answered 429
-  rather than queued, so a flood can't pile up memory and threads.
+  rather than queued, so a flood can't pile up memory and threads. The
+  turn is held by the hashing itself, so a client that disconnects
+  mid-check doesn't free it while Argon2 keeps running, and an attempt
+  given up that way counts as a failure.
 - The client address for those limits comes from `X-Forwarded-For` only on
   connections from `MOCKY_SERVER_TRUSTED_PROXIES` (none by default), taking
   the right-most entry that isn't a trusted proxy; IPv6 clients count by
@@ -57,7 +60,9 @@ changes who can get at it.
   SameSite=Strict` (and `__Host-` on https), absolute and idle expiry,
   rotation on sign-in, on the TOTP step and on password change; at most
   `MOCKY_SERVER_MAX_SESSIONS_PER_USER` per user (the least recently used
-  ends).
+  ends). Half sessions (password right, code to come) are capped on
+  their own (five), so the password alone can't push out the owner's
+  sessions.
 - CSRF: per-session token in `X-CSRF-Token` for every change, compared in
   constant time; `Origin` checked on every change and on the WebSocket;
   commands accept only `application/json`.
@@ -104,6 +109,9 @@ changes who can get at it.
   exports), mail accounts, sign-ins, event sockets, uploads at once per
   session and upload bytes in flight for everyone, and how many users' mail
   runs at once (the least recently used idle one is stopped to make room).
+  Limits are checked and counted in one step (the user limit inside the
+  insert, sockets and uploads with atomic counters or a lock), so requests
+  sent at once can't pass them together.
 - Secrets stay out of logs: the server writes no request log; invitation
   codes travel in the link's fragment, which browsers don't send; download
   tokens work once, for ten minutes, and only for the session that made
@@ -160,7 +168,9 @@ changes who can get at it.
   the server, and then reach third parties.
 - Rate limits are in memory: they reset when the server restarts. Per
   address they are only as good as the trusted-proxy list: list too wide a
-  network and clients behind it can name their own address; list none
+  network and clients behind it can name their own address (every
+  container on a trusted Docker network counts as a proxy, so keep the
+  server on a dedicated network with only the proxy); list none
   behind a proxy and everyone shares the proxy's limit (the per-account
   limit still holds separately). Someone guessing at one account can keep
   it locked for 15 minutes at a time; the owner gets in between lockouts or

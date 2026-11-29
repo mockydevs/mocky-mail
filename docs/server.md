@@ -98,7 +98,7 @@ Environment variables win.
 | `MOCKY_SERVER_BLOCKED_NETWORKS` | (none) | Networks never connected to, even public ones, on top of the rules above. |
 | `MOCKY_SERVER_USER_QUOTA_MB` | `5120` | Space each user may use here (mail, uploads, downloads waiting). `0`: no limit. |
 | `MOCKY_SERVER_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one user may add. |
-| `MOCKY_SERVER_MAX_SESSIONS_PER_USER` | `10` | Sign-ins (browsers) one user may have; a new one ends the least recently used. |
+| `MOCKY_SERVER_MAX_SESSIONS_PER_USER` | `10` | Sign-ins (browsers) one user may have; a new one ends the least recently used. Half sign-ins waiting for the two-step code count separately (five at most) and never end a full one. |
 | `MOCKY_SERVER_MAX_SOCKETS_PER_USER` | `5` | Open tabs (event connections) one user may have. |
 | `MOCKY_SERVER_MAX_UPLOADS_PER_SESSION` | `2` | Uploads one browser may send at once. |
 | `MOCKY_SERVER_MAX_UPLOADS_IN_FLIGHT_MB` | `1024` | Upload data being received at once, everyone together; past it uploads are refused (503) until others finish. |
@@ -182,7 +182,10 @@ MOCKY_SERVER_ALLOW_PRIVATE_HOSTS=true                           # everything (tr
 
 A refused or failed connection shows the person only "Couldn't connect to
 that server."; the server's log has the reason (host, port, TLS or the
-policy), so the server can't be used to map what it can reach. The desktop
+policy), so the server can't be used to map what it can reach. Elsewhere
+(sync status, for example) a name that doesn't exist and a name that
+points somewhere refused read the same, "couldn't connect to <host>", so
+nobody can tell which internal names exist. The desktop
 and Android apps have no such limit: they connect wherever their user asks,
 home and office servers included.
 
@@ -239,6 +242,13 @@ MOCKY_SERVER_TRUSTED_PROXIES=10.0.1.0/24
 
 With a CDN in front (Cloudflare and then Traefik), also list the CDN's
 published networks and set `MOCKY_SERVER_PROXY_HOPS=2`.
+
+**Keep the server on a network of its own with the proxy.** Every address
+in `MOCKY_SERVER_TRUSTED_PROXIES` is believed when it says who the client
+is, so any other container on that network could claim to be anyone and
+dodge the per-address limits. Give the server and the proxy a dedicated
+Docker network (in Coolify, a network for this application that only the
+proxy joins), or list just the proxy's own address instead of the subnet.
 
 **Coolify**: add the repository as a Dockerfile application with
 `packaging/server/Dockerfile`, port 8080, a persistent volume on `/data`,
