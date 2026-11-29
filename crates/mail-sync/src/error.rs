@@ -56,11 +56,11 @@ pub enum SyncError {
         /// Why, in plain words, so a blocked port and a typo look different.
         reason: String,
     },
-    /// The address is one the connection policy refuses (a server for
-    /// other people doesn't connect to its own private network).
-    #[error(
-        "{host} is a private or local network address, which this server isn't allowed to connect to."
-    )]
+    /// The connection policy refused it (a server for other people
+    /// doesn't connect to its own private network). A name that can't be
+    /// found reads the same under such a policy, so neither tells which
+    /// internal names exist; the reason is in the log.
+    #[error("couldn't connect to {host}.")]
     Blocked {
         /// Server host.
         host: String,

@@ -293,10 +293,16 @@ impl NetPolicy {
     }
 }
 
-fn blocked(host: &str) -> SyncError {
+/// A refusal by the policy, with the reason in the log only.
+fn refused(host: &str, why: &str) -> SyncError {
+    eprintln!("not connecting to {host}: {why}");
     SyncError::Blocked {
         host: host.to_owned(),
     }
+}
+
+fn blocked(host: &str) -> SyncError {
+    refused(host, "only addresses the connection policy refuses")
 }
 
 static POLICY: RwLock<Option<Arc<NetPolicy>>> = RwLock::new(None);
@@ -327,23 +333,38 @@ pub async fn resolve_with(
     host: &str,
     port: u16,
 ) -> Result<Vec<SocketAddr>, SyncError> {
-    let found: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let found = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|e| SyncError::Connect {
+        .map(Iterator::collect);
+    vetted(policy, host, port, found)
+}
+
+/// What a lookup found, as far as `policy` lets it be used. Under a policy
+/// that restricts, a name that can't be found and a name that only points
+/// somewhere refused give the same error, so people can't tell which
+/// internal names exist; the reason goes to the log.
+fn vetted(
+    policy: &NetPolicy,
+    host: &str,
+    port: u16,
+    found: std::io::Result<Vec<SocketAddr>>,
+) -> Result<Vec<SocketAddr>, SyncError> {
+    let not_found = "the server name could not be found. Check the spelling";
+    match found {
+        Err(error) if policy.is_open() => Err(SyncError::Connect {
             host: host.to_owned(),
             port,
-            reason: crate::error::connect_reason(&e),
-        })?
-        .collect();
-    let kept = policy.vet(host, found)?;
-    if kept.is_empty() {
-        return Err(SyncError::Connect {
+            reason: crate::error::connect_reason(&error),
+        }),
+        Err(error) => Err(refused(host, &format!("the name lookup failed: {error}"))),
+        Ok(found) if found.is_empty() && policy.is_open() => Err(SyncError::Connect {
             host: host.to_owned(),
             port,
-            reason: "the server name could not be found. Check the spelling".to_owned(),
-        });
+            reason: not_found.to_owned(),
+        }),
+        Ok(found) if found.is_empty() => Err(refused(host, "the name has no addresses")),
+        Ok(found) => policy.vet(host, found),
     }
-    Ok(kept)
 }
 
 /// Open a TCP connection to `host` under the process's policy.
@@ -484,15 +505,15 @@ impl reqwest::dns::Resolve for PolicyResolver {
         let policy = Arc::clone(&self.policy);
         let lookup = self.lookup.clone();
         Box::pin(async move {
-            let found: Vec<SocketAddr> = match lookup {
+            let found: std::io::Result<Vec<SocketAddr>> = match lookup {
                 Some(lookup) => lookup(host.clone())
-                    .await?
-                    .into_iter()
-                    .map(|ip| SocketAddr::new(ip, 0))
-                    .collect(),
-                None => tokio::net::lookup_host((host.as_str(), 0)).await?.collect(),
+                    .await
+                    .map(|ips| ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect()),
+                None => tokio::net::lookup_host((host.as_str(), 0))
+                    .await
+                    .map(Iterator::collect),
             };
-            let kept = policy.vet(&host, found)?;
+            let kept = vetted(&policy, &host, 0, found)?;
             let addresses: reqwest::dns::Addrs = Box::new(kept.into_iter());
             Ok(addresses)
         })
@@ -797,5 +818,46 @@ mod tests {
             .unwrap();
         assert_eq!(answer.status(), 200);
         serve.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_and_refused_names_look_the_same_on_a_server() {
+        let server = NetPolicy::public_only();
+        let missing = vetted(
+            &server,
+            "db.internal",
+            993,
+            Err(std::io::Error::other("No such host is known.")),
+        )
+        .unwrap_err();
+        let private = vetted(
+            &server,
+            "db.internal",
+            993,
+            Ok(vec![SocketAddr::new(ip("10.0.0.7"), 993)]),
+        )
+        .unwrap_err();
+        let empty = vetted(&server, "db.internal", 993, Ok(Vec::new())).unwrap_err();
+        assert_eq!(missing.to_string(), private.to_string());
+        assert_eq!(empty.to_string(), private.to_string());
+        assert_eq!(missing.kind(), private.kind());
+        assert!(!private.to_string().contains("private"), "{private}");
+        let error = resolve_with(&server, "no-such-host.invalid", 993)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SyncError::Blocked { .. }), "{error:?}");
+
+        // The desktop still says what went wrong.
+        let desktop = vetted(
+            &NetPolicy::allow_all(),
+            "mail.exmaple.com",
+            993,
+            Err(std::io::Error::other("No such host is known.")),
+        )
+        .unwrap_err();
+        assert!(
+            desktop.to_string().contains("could not be found"),
+            "{desktop}"
+        );
     }
 }
