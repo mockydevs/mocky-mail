@@ -399,6 +399,27 @@ impl Db {
         Ok(())
     }
 
+    /// End a user's least recently used sessions until `keep` are left;
+    /// the ended ones' id hashes.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn trim_user_sessions(&self, user_id: &str, keep: u64) -> DbResult<Vec<String>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT id_hash FROM sessions WHERE user_id = ?1
+             ORDER BY last_seen DESC, created_at DESC, rowid DESC LIMIT -1 OFFSET ?2",
+        )?;
+        let ended: Vec<String> = statement
+            .query_map(params![user_id, to_i64(keep)], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for id_hash in &ended {
+            conn.execute("DELETE FROM sessions WHERE id_hash = ?1", params![id_hash])?;
+        }
+        Ok(ended)
+    }
+
     /// End every session of a user except `keep`.
     ///
     /// # Errors

@@ -84,6 +84,30 @@ pub struct Config {
     /// Largest upload, bytes (`MOCKY_SERVER_MAX_UPLOAD_MB`; the attachment
     /// limit by default).
     pub max_upload_bytes: u64,
+    /// How much each user may keep here, bytes: mail, uploads, downloads
+    /// (`MOCKY_SERVER_USER_QUOTA_MB`, default 5 GB; 0 for no limit).
+    pub user_quota_bytes: u64,
+    /// Uploads one session may send at once
+    /// (`MOCKY_SERVER_MAX_UPLOADS_PER_SESSION`, default 2).
+    pub max_uploads_per_session: u32,
+    /// Upload bytes being received at once, all users together
+    /// (`MOCKY_SERVER_MAX_UPLOADS_IN_FLIGHT_MB`, default 1024).
+    pub max_upload_bytes_in_flight: u64,
+    /// Sign-ins one user may have; the oldest ends to make room
+    /// (`MOCKY_SERVER_MAX_SESSIONS_PER_USER`, default 10).
+    pub max_sessions_per_user: u64,
+    /// Event sockets (open tabs) one user may have
+    /// (`MOCKY_SERVER_MAX_SOCKETS_PER_USER`, default 5).
+    pub max_sockets_per_user: usize,
+    /// Mail accounts one user may add (`MOCKY_SERVER_MAX_ACCOUNTS_PER_USER`,
+    /// default 20).
+    pub max_accounts_per_user: u64,
+    /// Users whose mail runs at once; past it the least recently used idle
+    /// one is stopped (`MOCKY_SERVER_MAX_RUNNING_USERS`, default 50).
+    pub max_running_users: usize,
+    /// The server's own database (`MOCKY_SERVER_DB`, default
+    /// `<data>/server.db`).
+    pub db_path: PathBuf,
     /// Send `Strict-Transport-Security` (`MOCKY_SERVER_HSTS`; on when the
     /// public address is https).
     pub hsts: bool,
@@ -200,6 +224,14 @@ struct FileConfig {
     max_users: Option<u64>,
     stop_after_hours: Option<u64>,
     max_upload_mb: Option<u64>,
+    user_quota_mb: Option<u64>,
+    max_uploads_per_session: Option<u64>,
+    max_uploads_in_flight_mb: Option<u64>,
+    max_sessions_per_user: Option<u64>,
+    max_sockets_per_user: Option<u64>,
+    max_accounts_per_user: Option<u64>,
+    max_running_users: Option<u64>,
+    db: Option<PathBuf>,
     hsts: Option<bool>,
     trusted_proxies: Option<FlagOrList>,
     proxy_hops: Option<u64>,
@@ -332,6 +364,59 @@ impl Config {
             mail_app::attachments::MAX_ATTACHMENT_BYTES / (1024 * 1024),
         )?
         .saturating_mul(1024 * 1024);
+        let mb = |n: u64| n.saturating_mul(1024 * 1024);
+        let user_quota_bytes = mb(number(
+            "MOCKY_SERVER_USER_QUOTA_MB",
+            file.user_quota_mb,
+            5 * 1024,
+        )?);
+        let at_least_one = |var: &str, from_file: Option<u64>, default: u64| {
+            number(var, from_file, default).and_then(|n| {
+                if n == 0 {
+                    Err(format!("{var} must be at least 1"))
+                } else {
+                    Ok(n)
+                }
+            })
+        };
+        let max_uploads_per_session = u32::try_from(at_least_one(
+            "MOCKY_SERVER_MAX_UPLOADS_PER_SESSION",
+            file.max_uploads_per_session,
+            2,
+        )?)
+        .unwrap_or(u32::MAX);
+        let max_upload_bytes_in_flight = mb(at_least_one(
+            "MOCKY_SERVER_MAX_UPLOADS_IN_FLIGHT_MB",
+            file.max_uploads_in_flight_mb,
+            1024,
+        )?);
+        let max_sessions_per_user = at_least_one(
+            "MOCKY_SERVER_MAX_SESSIONS_PER_USER",
+            file.max_sessions_per_user,
+            10,
+        )?;
+        let max_sockets_per_user = usize::try_from(at_least_one(
+            "MOCKY_SERVER_MAX_SOCKETS_PER_USER",
+            file.max_sockets_per_user,
+            5,
+        )?)
+        .unwrap_or(usize::MAX);
+        let max_accounts_per_user = at_least_one(
+            "MOCKY_SERVER_MAX_ACCOUNTS_PER_USER",
+            file.max_accounts_per_user,
+            20,
+        )?;
+        let max_running_users = usize::try_from(at_least_one(
+            "MOCKY_SERVER_MAX_RUNNING_USERS",
+            file.max_running_users,
+            50,
+        )?)
+        .unwrap_or(usize::MAX);
+        let db_path = env("MOCKY_SERVER_DB")
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| file.db.clone())
+            .unwrap_or_else(|| data_dir.join("server.db"));
         let hsts = flag("MOCKY_SERVER_HSTS", file.hsts)?.unwrap_or(public_url.scheme() == "https");
         if flag("MOCKY_SERVER_TRUST_PROXY", None)? == Some(true) {
             return Err("MOCKY_SERVER_TRUST_PROXY is replaced by MOCKY_SERVER_TRUSTED_PROXIES: set it to your reverse proxy's addresses (for Coolify or Traefik in Docker, the proxy network, like 10.0.1.0/24).".to_owned());
@@ -402,6 +487,14 @@ impl Config {
             max_users,
             stop_after_secs,
             max_upload_bytes,
+            user_quota_bytes,
+            max_uploads_per_session,
+            max_upload_bytes_in_flight,
+            max_sessions_per_user,
+            max_sockets_per_user,
+            max_accounts_per_user,
+            max_running_users,
+            db_path,
             hsts,
             trusted_proxies,
             proxy_hops,
@@ -431,6 +524,14 @@ impl Config {
             max_users: 10,
             stop_after_secs: 3600,
             max_upload_bytes: 1024 * 1024,
+            user_quota_bytes: 64 * 1024 * 1024,
+            max_uploads_per_session: 2,
+            max_upload_bytes_in_flight: 16 * 1024 * 1024,
+            max_sessions_per_user: 10,
+            max_sockets_per_user: 5,
+            max_accounts_per_user: 20,
+            max_running_users: 50,
+            db_path: data_dir.join("server.db"),
             hsts: true,
             trusted_proxies: Vec::new(),
             proxy_hops: 1,

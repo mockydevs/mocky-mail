@@ -965,3 +965,125 @@ async fn sign_ins_are_turned_away_when_hashing_is_busy() {
     let (_, fine) = login(&server, "ann@example.com", PASSWORD).await;
     assert_eq!(fine.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn each_user_has_limits_on_sessions_sockets_accounts_and_space() {
+    let server = start("quotas", |c| {
+        c.max_sessions_per_user = 3;
+        c.max_sockets_per_user = 1;
+        c.max_accounts_per_user = 0;
+    });
+    let first = register(&server, "ann@example.com").await;
+    let mut later = Vec::new();
+    for _ in 0..3 {
+        let (client, answer) = login(&server, "ann@example.com", PASSWORD).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        later.push(client);
+    }
+    // Three sign-ins at most: the oldest ended.
+    assert_eq!(
+        first.get(&server, "/api/session").await.json()["signedIn"],
+        false
+    );
+    for client in &later {
+        assert_eq!(
+            client.get(&server, "/api/session").await.json()["signedIn"],
+            true
+        );
+    }
+    let ann = later.pop().unwrap();
+
+    // No more mail accounts than allowed.
+    let refused = ann
+        .call(
+            &server,
+            "add_account",
+            json!({ "input": {
+                "email": "me@example.com",
+                "displayName": "Me",
+                "password": "secret",
+                "imap": { "host": "imap.example.com", "port": 993, "security": "tls" },
+                "smtp": { "host": "smtp.example.com", "port": 465, "security": "tls" },
+            } }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(
+        refused.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("up to 0 mail accounts")
+    );
+
+    // One event socket at a time.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = server
+        .router
+        .clone()
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let open = socket(address, ann.cookie.as_deref().unwrap()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut second = {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+        format!("ws://{address}/api/events")
+            .into_client_request()
+            .unwrap()
+    };
+    second
+        .headers_mut()
+        .insert(header::ORIGIN, ORIGIN.parse().unwrap());
+    second.headers_mut().insert(
+        header::COOKIE,
+        format!("{}={}", common::COOKIE, ann.cookie.as_deref().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    match tokio_tungstenite::connect_async(second).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        }
+        other => panic!("a second socket opened: {other:?}"),
+    }
+    drop(open);
+}
+
+#[tokio::test]
+async fn uploads_stop_at_the_users_quota_and_the_servers_limit() {
+    let full = start("quota-full", |c| c.user_quota_bytes = 1);
+    let ann = register(&full, "ann@example.com").await;
+    let answer = ann.upload(&full, &[("a.txt", b"hello")]).await;
+    assert_eq!(answer.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(
+        answer.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("space on this server is full")
+    );
+
+    let busy = start("quota-busy", |c| c.max_upload_bytes_in_flight = 10);
+    let bob = register(&busy, "bob@example.com").await;
+    let answer = bob.upload(&busy, &[("big.bin", &[7u8; 100])]).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    // Nothing is kept, and the limit is free again.
+    assert_eq!(busy.server.uploads.in_flight(), 0);
+    let small = bob.upload(&busy, &[("small.txt", b"ok")]).await;
+    assert_eq!(small.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn no_more_users_run_than_allowed() {
+    let server = start("running", |c| c.max_running_users = 1);
+    let ann = register(&server, "ann@example.com").await;
+    let bob = register(&server, "bob@example.com").await;
+    // Ann was busy a moment ago, so Bob's mail can't start yet.
+    let answer = bob.call(&server, "list_accounts", json!({})).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.json()["error"]["kind"], "busy");
+    assert!(answer.headers.contains_key(header::RETRY_AFTER));
+    let answer = ann.call(&server, "list_accounts", json!({})).await;
+    assert_eq!(answer.status, StatusCode::OK);
+}

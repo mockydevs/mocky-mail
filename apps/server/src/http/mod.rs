@@ -129,6 +129,22 @@ impl From<crate::db::DbError> for ApiError {
     }
 }
 
+impl From<crate::users::StartError> for ApiError {
+    fn from(error: crate::users::StartError) -> Self {
+        match error {
+            crate::users::StartError::Busy => Self {
+                retry_after: Some(60),
+                ..Self::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "busy",
+                    "This server is busy. Try again in a minute.",
+                )
+            },
+            crate::users::StartError::Failed(why) => Self::internal(why),
+        }
+    }
+}
+
 impl From<crypto::CryptoError> for ApiError {
     fn from(error: crypto::CryptoError) -> Self {
         Self::internal(error)
@@ -254,6 +270,14 @@ fn new_session(
         Stage::Full => server.config.session_secs,
         Stage::Totp => TOTP_STAGE_SECS,
     };
+    // At most so many sign-ins per user: the least recently used end.
+    let keep = server.config.max_sessions_per_user.saturating_sub(1);
+    let ended = server.db.trim_user_sessions(user_id, keep)?;
+    if let Some(user) = server.users.running(user_id) {
+        for id_hash in &ended {
+            user.host.forget_session(id_hash);
+        }
+    }
     let row = SessionRow {
         id_hash: crypto::sha256_hex(&id),
         user_id: user_id.to_owned(),

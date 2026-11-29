@@ -16,6 +16,7 @@ pub mod http;
 pub mod limiter;
 pub mod oauth;
 pub mod passwords;
+pub mod quota;
 pub mod secrets;
 pub mod totp;
 pub mod users;
@@ -27,7 +28,7 @@ use crate::db::{Db, User};
 use crate::files::Downloads;
 use crate::limiter::{Limiter, Policy};
 use crate::oauth::OAuthFlows;
-use crate::users::{UserRuntime, Users};
+use crate::users::{StartError, UserRuntime, Users};
 
 /// Seconds since the Unix epoch.
 #[must_use]
@@ -56,6 +57,8 @@ pub struct Server {
     pub oauth: Arc<OAuthFlows>,
     /// One-time download tokens.
     pub downloads: Arc<Downloads>,
+    /// Uploads being received.
+    pub uploads: quota::UploadGate,
     /// Checked for addresses with no account, so they take as long.
     pub dummy_hash: String,
     /// Password hashing at once (twice the processors, at least two);
@@ -85,7 +88,11 @@ impl Server {
                 config.data_dir.display()
             )
         })?;
-        let db = Db::open(&config.data_dir.join("server.db")).map_err(|e| e.to_string())?;
+        if let Some(parent) = config.db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("can't make {}: {e}", parent.display()))?;
+        }
+        let db = Db::open(&config.db_path).map_err(|e| e.to_string())?;
         let registration = |client: &Option<config::OAuthClient>| {
             client.as_ref().map(|c| mail_auth::ClientRegistration {
                 client_id: c.client_id.clone(),
@@ -103,6 +110,10 @@ impl Server {
         let dummy_hash = passwords::dummy(config.argon2_kib)?;
         Ok(Arc::new(Self {
             dummy_hash,
+            uploads: quota::UploadGate::new(
+                config.max_uploads_per_session,
+                config.max_upload_bytes_in_flight,
+            ),
             hashing: tokio::sync::Semaphore::new(hashing_permits()),
             config,
             db,
@@ -118,8 +129,9 @@ impl Server {
     /// The user's running mail, started if needed.
     ///
     /// # Errors
-    /// For the log, when it can't start.
-    pub async fn user_runtime(&self, user: &User) -> Result<Arc<UserRuntime>, String> {
+    /// [`StartError::Busy`] when no more users' mail may run, or why it
+    /// failed (for the log).
+    pub async fn user_runtime(&self, user: &User) -> Result<Arc<UserRuntime>, StartError> {
         self.users
             .get(&self.config, user, &self.downloads, &self.oauth)
             .await

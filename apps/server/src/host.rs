@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 use crate::files::{DownloadReady, Downloads, Upload};
 use crate::now;
 use crate::oauth::{OAuthFlows, SIGN_IN_SECS};
+use crate::quota::DiskQuota;
 
 /// Events kept for a subscriber that falls behind.
 const EVENT_BACKLOG: usize = 512;
@@ -115,6 +116,7 @@ pub struct ServerHost {
     downloads: Arc<Downloads>,
     oauth: Arc<OAuthFlows>,
     redirect_uri: String,
+    quota: DiskQuota,
 }
 
 impl std::fmt::Debug for ServerHost {
@@ -140,6 +142,7 @@ impl ServerHost {
         downloads: Arc<Downloads>,
         oauth: Arc<OAuthFlows>,
         redirect_uri: String,
+        quota_bytes: u64,
     ) -> Self {
         Self {
             user_id: user_id.to_owned(),
@@ -149,6 +152,7 @@ impl ServerHost {
             downloads,
             oauth,
             redirect_uri,
+            quota: DiskQuota::new(quota_bytes),
         }
     }
 
@@ -162,6 +166,12 @@ impl ServerHost {
     #[must_use]
     pub const fn dirs(&self) -> &UserDirs {
         &self.dirs
+    }
+
+    /// The user's disk quota.
+    #[must_use]
+    pub const fn quota(&self) -> &DiskQuota {
+        &self.quota
     }
 
     /// Hear this user's events (`{event, payload}` as JSON text).
@@ -309,6 +319,12 @@ impl Host for ServerHost {
         let target = self.dirs.downloads.join(slot);
         if tokio::fs::rename(path, &target).await.is_err() {
             tokio::fs::copy(path, &target).await?;
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        // A save that takes the user past their quota isn't kept.
+        if self.quota.exceeded(&self.dirs.root) {
+            let _ = tokio::fs::remove_file(&target).await;
+            return Err(AppError::new("too_large", self.quota.full_message()));
         }
         let token = self
             .downloads

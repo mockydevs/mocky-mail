@@ -29,6 +29,8 @@ pub struct UserRuntime {
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     handle: tokio::runtime::Handle,
     last_active: AtomicU64,
+    /// Held while a mail account is added, so the per-user limit holds.
+    pub adding: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for UserRuntime {
@@ -76,6 +78,7 @@ impl UserRuntime {
             downloads,
             oauth,
             config.oauth_redirect(),
+            config.user_quota_bytes,
         ));
         let ctx = Ctx::new(
             Arc::new(state),
@@ -94,6 +97,7 @@ impl UserRuntime {
             handle: runtime.handle().clone(),
             runtime: Mutex::new(Some(runtime)),
             last_active: AtomicU64::new(now()),
+            adding: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -153,6 +157,29 @@ impl Drop for UserRuntime {
 
 type Slot = Arc<OnceCell<Arc<UserRuntime>>>;
 
+/// Why a user's mail didn't start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartError {
+    /// As many users' mail is running as the server allows, and none of
+    /// it is idle enough to stop.
+    Busy,
+    /// It failed (for the log).
+    Failed(String),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("too many users' mail is running"),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// A user with no open tab and nothing done for this long may be stopped
+/// to make room for another, seconds.
+const EVICTABLE_AFTER: u64 = 60;
+
 /// Every user's running mail.
 #[derive(Debug, Default)]
 pub struct Users {
@@ -166,18 +193,54 @@ impl Users {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The slot for `user_id`, made if there is room: at most `max`
+    /// running, stopping the least recently used idle one if need be.
+    fn slot(&self, user_id: &str, max: usize, now: u64) -> Result<Slot, StartError> {
+        let mut running = self.lock();
+        if let Some(slot) = running.get(user_id) {
+            return Ok(Arc::clone(slot));
+        }
+        let mut evicted = None;
+        if running.len() >= max {
+            let idlest = running
+                .iter()
+                .filter_map(|(id, slot)| slot.get().map(|user| (id, user)))
+                .filter(|(_, user)| {
+                    user.host.subscribers() == 0
+                        && now.saturating_sub(user.last_active()) >= EVICTABLE_AFTER
+                })
+                .min_by_key(|(_, user)| user.last_active())
+                .map(|(id, _)| id.clone());
+            let Some(id) = idlest else {
+                return Err(StartError::Busy);
+            };
+            evicted = running.remove(&id);
+        }
+        let slot = Arc::clone(running.entry(user_id.to_owned()).or_default());
+        drop(running);
+        if let Some(user) = evicted.as_ref().and_then(|slot| slot.get()) {
+            eprintln!(
+                "stopping user {}'s mail to make room for another",
+                user.host.user_id()
+            );
+            user.stop();
+        }
+        Ok(slot)
+    }
+
     /// The user's running mail, started if it isn't yet.
     ///
     /// # Errors
-    /// For the log, when it can't start.
+    /// [`StartError::Busy`] when no more users' mail may run;
+    /// [`StartError::Failed`] (for the log) when it can't start.
     pub async fn get(
         &self,
         config: &Config,
         user: &User,
         downloads: &Arc<Downloads>,
         oauth: &Arc<OAuthFlows>,
-    ) -> Result<Arc<UserRuntime>, String> {
-        let slot = Arc::clone(self.lock().entry(user.id.clone()).or_default());
+    ) -> Result<Arc<UserRuntime>, StartError> {
+        let slot = self.slot(&user.id, config.max_running_users, now())?;
         let runtime = slot
             .get_or_try_init(|| {
                 let config = config.clone();
@@ -192,7 +255,8 @@ impl Users {
                     .map_err(|e| e.to_string())?
                 }
             })
-            .await?;
+            .await
+            .map_err(StartError::Failed)?;
         Ok(Arc::clone(runtime))
     }
 

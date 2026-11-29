@@ -30,6 +30,9 @@ use crate::{Server, allowlist, crypto, now};
 /// Most files in one upload.
 const MAX_FILES: usize = 50;
 
+/// The commands that add a mail account (limited per user).
+const ADDS_ACCOUNT: &[&str] = &["add_account", "add_oauth_account", "add_exchange_account"];
+
 /// The HTTP status for a command's error kind. A mail server refusing a
 /// sign-in is 422, never 401, which means the session here ended.
 fn status_for(kind: &str) -> StatusCode {
@@ -60,10 +63,7 @@ fn shown(user_id: &str, command: &str, mut error: mail_app::AppError) -> mail_ap
 }
 
 async fn runtime(server: &Server, authed: &Authed) -> Result<Arc<UserRuntime>, ApiError> {
-    server
-        .user_runtime(&authed.user)
-        .await
-        .map_err(ApiError::internal)
+    Ok(server.user_runtime(&authed.user).await?)
 }
 
 /// `POST /api/call/<command>` with the arguments as a JSON object:
@@ -98,6 +98,27 @@ pub async fn call(
         return Err(ApiError::invalid("The arguments must be a JSON object."));
     }
     let user = runtime(&server, &authed).await?;
+    // Adding a mail account: one at a time per user, and not past the
+    // limit.
+    let _adding = if ADDS_ACCOUNT.contains(&command.as_str()) {
+        let guard = user.adding.lock().await;
+        let count = user
+            .ctx
+            .state
+            .store
+            .list_accounts()
+            .map_err(ApiError::internal)?
+            .len();
+        if u64::try_from(count).unwrap_or(u64::MAX) >= server.config.max_accounts_per_user {
+            return Err(ApiError::forbidden(format!(
+                "You can have up to {} mail accounts here. Remove one to add another.",
+                server.config.max_accounts_per_user
+            )));
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let (result, downloads) = user.call(&authed.session.id_hash, &command, args).await;
     Ok(match result {
         Ok(value) if downloads.is_empty() => ok_json(value),
@@ -130,10 +151,14 @@ pub async fn events(
     let upgrade = upgrade.map_err(|rejection| {
         ApiError::new(rejection.status(), "invalid", "Open this as a WebSocket.")
     })?;
-    let runtime = server
-        .user_runtime(&user)
-        .await
-        .map_err(ApiError::internal)?;
+    let runtime = server.user_runtime(&user).await?;
+    if runtime.host.subscribers() >= server.config.max_sockets_per_user {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "Mocky Mail is open in too many tabs. Close some and reload this one.",
+        ));
+    }
     let events = runtime.host.subscribe();
     let id_hash = session.id_hash;
     Ok(upgrade.on_upgrade(move |socket| pump(socket, events, server, id_hash, runtime)))
@@ -181,13 +206,32 @@ async fn pump(
 
 /// `POST /api/upload` (multipart): files for this session's next file
 /// picker (`pick_attachments`, imports), replacing any not picked yet.
+/// A session sends a few at a time at most, everyone's uploads together
+/// stay under a limit, and none takes the user past their disk quota.
 pub async fn upload(
     State(server): State<Arc<Server>>,
     authed: Authed,
     multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> Result<Response, ApiError> {
     let mut multipart = multipart.map_err(|_| ApiError::invalid("Send the files as a form."))?;
+    let Some(mut ticket) = server.uploads.enter(&authed.session.id_hash) else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "Wait for the files already being sent to finish.",
+        ));
+    };
     let user = runtime(&server, &authed).await?;
+    let quota = user.host.quota();
+    let user_dir = user.host.dirs().root.clone();
+    let mut room = quota.remaining(&user_dir, true);
+    if room == 0 {
+        return Err(ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "too_large",
+            quota.full_message(),
+        ));
+    }
     let max = server.config.max_upload_bytes;
     let mut uploads: Vec<Upload> = Vec::new();
     let failed = |uploads: &[Upload], error: ApiError| {
@@ -217,7 +261,12 @@ pub async fn upload(
         let id = crypto::hex_id()?;
         let dir = user.host.dirs().uploads.join(&id);
         let path = dir.join(&file_name);
-        let written = write_field(field, &dir, &path, max).await;
+        let limits = Limits {
+            file: max,
+            room,
+            quota_message: quota.full_message(),
+        };
+        let written = write_field(field, &dir, &path, &limits, &mut ticket).await;
         let size = match written {
             Ok(size) => size,
             Err(error) => {
@@ -225,6 +274,7 @@ pub async fn upload(
                 return failed(&uploads, error);
             }
         };
+        room = room.saturating_sub(size);
         uploads.push(Upload {
             id,
             path,
@@ -240,12 +290,23 @@ pub async fn upload(
     Ok(Json(json!({ "uploads": listed })).into_response())
 }
 
-/// Write one uploaded file, refusing it past `max` bytes.
+/// How much one uploaded file may be.
+struct Limits {
+    /// The largest upload.
+    file: u64,
+    /// What is left of the user's quota.
+    room: u64,
+    /// What to say when that runs out.
+    quota_message: String,
+}
+
+/// Write one uploaded file, refusing it past the limits.
 async fn write_field(
     mut field: axum::extract::multipart::Field<'_>,
     dir: &std::path::Path,
     path: &std::path::Path,
-    max: u64,
+    limits: &Limits,
+    ticket: &mut crate::quota::UploadTicket<'_>,
 ) -> Result<u64, ApiError> {
     tokio::fs::create_dir_all(dir)
         .await
@@ -266,16 +327,34 @@ async fn write_field(
                 ));
             }
         };
-        size = size.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-        if size > max {
+        let length = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        size = size.saturating_add(length);
+        if size > limits.file {
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "too_large",
                 format!(
                     "That file is too large. The limit is {} MB.",
-                    max / (1024 * 1024)
+                    limits.file / (1024 * 1024)
                 ),
             ));
+        }
+        if size > limits.room {
+            return Err(ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "too_large",
+                limits.quota_message.clone(),
+            ));
+        }
+        if !ticket.take(length) {
+            return Err(ApiError {
+                retry_after: Some(30),
+                ..ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "busy",
+                    "The server is busy receiving other files. Try again in a moment.",
+                )
+            });
         }
         file.write_all(&chunk).await.map_err(ApiError::internal)?;
     }
