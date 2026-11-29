@@ -17,10 +17,13 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{ApiError, Authed, current_session, is_json, ok_json};
+use super::{
+    ApiError, Authed, current_session, is_json, oauth_cookie, ok_json, session_alive,
+    session_cookie, set_oauth_cookie,
+};
 use crate::db::Stage;
 use crate::files::{Upload, content_disposition};
-use crate::oauth::Callback;
+use crate::oauth::{Browser, Callback};
 use crate::users::UserRuntime;
 use crate::{Server, allowlist, crypto, now};
 
@@ -164,13 +167,7 @@ async fn pump(
                 Some(Ok(_)) => user.touch(),
             },
             _ = check.tick() => {
-                let alive = server
-                    .db
-                    .session(&id_hash)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|s| s.expires_at > now() && now().saturating_sub(s.last_seen) < server.config.idle_secs);
-                if !alive {
+                if !session_alive(&server, &id_hash) {
                     let _ = socket
                         .send(Message::Close(Some(CloseFrame { code: 4001, reason: "signed out".into() })))
                         .await;
@@ -385,7 +382,8 @@ fn page(status: StatusCode, title: &str, text: &str, close: bool) -> Response {
 }
 
 /// `GET /oauth/start`: the sign-in window, opened as a sign-in command is
-/// sent; once the command has started the sign-in, off to the provider.
+/// sent; once the command has started the sign-in, off to the provider,
+/// with a cookie that only this window's browser holds.
 pub async fn oauth_start(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     let Ok(session) = current_session(&server, &headers, Stage::Full) else {
         return page(
@@ -395,9 +393,23 @@ pub async fn oauth_start(State(server): State<Arc<Server>>, headers: HeaderMap) 
             false,
         );
     };
+    let Ok(browser) = crypto::token() else {
+        return ApiError::internal("no randomness for the sign-in cookie").into_response();
+    };
     let wait = Duration::from_secs(server.config.oauth_wait_secs);
-    match server.oauth.next_for(&session.id_hash, wait).await {
-        Some(url) => Redirect::to(&url).into_response(),
+    match server
+        .oauth
+        .next_for(&session.id_hash, &browser, wait)
+        .await
+    {
+        Some(url) => {
+            let mut response = Redirect::to(&url).into_response();
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                set_oauth_cookie(&server, Some(&browser)),
+            );
+            response
+        }
         None => page(
             StatusCode::NOT_FOUND,
             "No sign-in is waiting",
@@ -408,11 +420,25 @@ pub async fn oauth_start(State(server): State<Arc<Server>>, headers: HeaderMap) 
 }
 
 /// `GET /oauth/callback`: where Google and Microsoft send the browser back.
+/// Only the browser that `/oauth/start` sent there, while its session is
+/// signed in, finishes the sign-in; the sign-in cookie is cleared.
 pub async fn oauth_callback(
     State(server): State<Arc<Server>>,
+    headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
-    match server.oauth.callback(query.as_deref().unwrap_or_default()) {
+    let cookie = oauth_cookie(&server, &headers);
+    let session = session_cookie(&server, &headers).map(|id| crypto::sha256_hex(&id));
+    let browser = Browser {
+        sign_in_cookie: cookie.as_deref(),
+        session: session.as_deref(),
+    };
+    let outcome = server
+        .oauth
+        .callback(query.as_deref().unwrap_or_default(), browser, |hash| {
+            session_alive(&server, hash)
+        });
+    let mut response = match outcome {
         Callback::Signed => page(
             StatusCode::OK,
             "Signed in",
@@ -425,13 +451,23 @@ pub async fn oauth_callback(
             &format!("{reason}. Close this window; Mocky Mail says what to do next."),
             true,
         ),
+        Callback::WrongBrowser => page(
+            StatusCode::FORBIDDEN,
+            "This sign-in isn't yours",
+            "It was started in another browser, or that browser signed out. Start again from Mocky Mail in this browser.",
+            false,
+        ),
         Callback::Unknown => page(
             StatusCode::BAD_REQUEST,
             "This sign-in has ended",
             "It took too long or was already used. Close this window and try again from Mocky Mail.",
             false,
         ),
-    }
+    };
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, set_oauth_cookie(&server, None));
+    response
 }
 
 /// The sign-in window closes itself (scripts come only from this site).

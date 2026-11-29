@@ -182,9 +182,8 @@ fn cookie_name(server: &Server) -> &'static str {
     }
 }
 
-/// The session id the request's cookie holds.
-fn session_cookie(server: &Server, headers: &HeaderMap) -> Option<String> {
-    let name = cookie_name(server);
+/// The value of the request's cookie called `name`.
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -194,6 +193,41 @@ fn session_cookie(server: &Server, headers: &HeaderMap) -> Option<String> {
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v.trim().to_owned())
         .filter(|v| !v.is_empty() && v.len() <= 64)
+}
+
+/// The session id the request's cookie holds.
+fn session_cookie(server: &Server, headers: &HeaderMap) -> Option<String> {
+    cookie(headers, cookie_name(server))
+}
+
+/// The cookie that ties a Google or Microsoft sign-in to the browser
+/// window that started it (`__Host-` on https).
+fn oauth_cookie_name(server: &Server) -> &'static str {
+    if server.config.https() {
+        "__Host-mocky_oauth"
+    } else {
+        "mocky_oauth"
+    }
+}
+
+/// The sign-in cookie the request carries.
+fn oauth_cookie(server: &Server, headers: &HeaderMap) -> Option<String> {
+    cookie(headers, oauth_cookie_name(server))
+}
+
+/// `Set-Cookie` for the sign-in cookie (or to clear it, with `None`). Lax,
+/// so the provider's redirect back (a top-level GET from its site) carries
+/// it; five minutes, as long as a sign-in lasts.
+fn set_oauth_cookie(server: &Server, value: Option<&str>) -> HeaderValue {
+    let name = oauth_cookie_name(server);
+    let text = match value {
+        Some(value) => format!(
+            "{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
+            crate::oauth::SIGN_IN_SECS
+        ),
+        None => format!("{name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"),
+    };
+    HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
 /// `Set-Cookie` for a session id (or to clear it, with `None`).
@@ -257,6 +291,17 @@ fn current_session(
         server.db.touch_session(&hash, now)?;
     }
     Ok(session)
+}
+
+/// Whether the session with this id hash is still signed in (fully, not
+/// expired, not idle too long).
+fn session_alive(server: &Server, id_hash: &str) -> bool {
+    let now = now();
+    server.db.session(id_hash).ok().flatten().is_some_and(|s| {
+        s.stage == Stage::Full
+            && s.expires_at > now
+            && now.saturating_sub(s.last_seen) < server.config.idle_secs
+    })
 }
 
 fn safe_method(method: &Method) -> bool {
