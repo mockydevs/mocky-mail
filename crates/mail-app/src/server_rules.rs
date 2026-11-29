@@ -29,7 +29,7 @@ use mail_sync::sieve::SieveClient;
 use serde::{Deserialize, Serialize};
 
 use crate::Ctx;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::events;
 use crate::out_of_office::{NoSieve, open_sieve};
 use crate::rules::{applies_to, role_name};
@@ -59,8 +59,13 @@ const ATTEMPTS: [Duration; 4] = [
     Duration::from_mins(10),
 ];
 
-/// One write at a time, so two never interleave on a server.
-static WRITING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Writes to one account's server go one at a time, so two never
+/// interleave there; other accounts (and, on a server, other people's)
+/// don't wait for it.
+static WRITING: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
+/// The longest one write to the server may take, all of it: a server
+/// that stops answering mustn't hold the account's writes.
+const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
 /// The newest write asked for per account; older ones give way.
 static GENERATIONS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
@@ -287,6 +292,11 @@ pub fn retry_if_due(ctx: &Ctx, account: &Account) {
     }
 }
 
+/// The lock for writes to `account_id`'s server.
+fn writer(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    Arc::clone(lock(&WRITING).entry(account_id.to_owned()).or_default())
+}
+
 fn current(account_id: &str, generation: u64) -> bool {
     lock(&GENERATIONS).get(account_id).copied() == Some(generation)
 }
@@ -307,11 +317,20 @@ async fn run(ctx: Ctx, state: Arc<AppState>, account_id: String, generation: u64
             gave_up = false;
             break;
         }
-        let _writing = WRITING.lock().await;
+        let writer = writer(&account_id);
+        let _writing = writer.lock().await;
         if !current(&account_id, generation) {
             return;
         }
-        match write_account(&state, &account_id).await {
+        let written = tokio::time::timeout(WRITE_TIMEOUT, write_account(&state, &account_id))
+            .await
+            .unwrap_or_else(|_| {
+                Err(AppError::new(
+                    "connect",
+                    "the mail server's filter service took too long",
+                ))
+            });
+        match written {
             Ok(Some((statuses, on_server))) => {
                 let record = Record {
                     write: Write::Done,
@@ -750,5 +769,15 @@ mod tests {
                 .unwrap_err()
                 .contains("no Archive folder")
         );
+    }
+
+    #[tokio::test]
+    async fn writes_wait_only_for_their_own_account() {
+        let first = writer("account-one");
+        let _held = first.lock().await;
+        // The same account waits; another account doesn't.
+        assert!(writer("account-one").try_lock().is_err());
+        assert!(writer("account-two").try_lock().is_ok());
+        assert!(Arc::ptr_eq(&first, &writer("account-one")));
     }
 }
