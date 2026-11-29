@@ -1,0 +1,9 @@
+# Kept out of the server image's build context (packaging/server/Dockerfile).
+target/
+**/node_modules/
+apps/desktop/dist/
+apps/desktop/dist-web/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+.git/
+site/

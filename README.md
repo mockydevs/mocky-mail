@@ -99,7 +99,10 @@ crates/mail-app/         The application: shared state, the sync, outbox, remind
                          command in docs/ipc.md as a plain function. No Tauri.
 apps/cli/                The mocky-mail command line and MCP server: talks to the running
                          app over its local automation channel (docs/automation.md).
-apps/desktop/            React + TypeScript interface (Vite).
+apps/server/             mocky-mail-server: Mocky Mail in the browser, one mail-app per user
+                         behind accounts of its own (docs/server.md).
+apps/desktop/            React + TypeScript interface (Vite); `npm run build:web` builds it for
+                         the browser version (dist-web).
 apps/desktop/src-tauri/  Tauri shell: windows, tray, Android plugins, the Host
                          for mail-app, and thin #[tauri::command] wrappers.
 docs/                    IPC contract, install guide, OAuth setup, store release notes.

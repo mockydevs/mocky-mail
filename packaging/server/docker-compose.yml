@@ -1,0 +1,49 @@
+# An example: Mocky Mail in the browser behind a reverse proxy that ends TLS
+# (Traefik labels shown; Coolify adds its own). Put the secrets in a .env
+# file next to this one (never commit it) and keep a copy of the master key
+# somewhere safe: without it no one's saved sign-ins can be read again.
+#
+#   MOCKY_SERVER_MASTER_KEY=...      # docker run --rm mocky-mail-server generate-master-key
+#   MOCKY_SERVER_PUBLIC_URL=https://mail.example.com
+#
+# Then: docker compose up -d, and invite the first user:
+#   docker compose exec mocky-mail /app/mocky-mail-server invite you@example.com
+services:
+  mocky-mail:
+    build:
+      context: ../..
+      dockerfile: packaging/server/Dockerfile
+    image: mocky-mail-server:latest
+    restart: unless-stopped
+    environment:
+      MOCKY_SERVER_PUBLIC_URL: ${MOCKY_SERVER_PUBLIC_URL}
+      MOCKY_SERVER_MASTER_KEY: ${MOCKY_SERVER_MASTER_KEY}
+      MOCKY_SERVER_REGISTRATION: ${MOCKY_SERVER_REGISTRATION:-invite}
+      MOCKY_SERVER_TRUST_PROXY: "true"
+      MOCKY_SERVER_MAX_USERS: ${MOCKY_SERVER_MAX_USERS:-100}
+      # Google and Microsoft sign-in (web clients; see docs/server.md).
+      MOCKY_MAIL_GOOGLE_CLIENT_ID: ${MOCKY_MAIL_GOOGLE_CLIENT_ID:-}
+      MOCKY_MAIL_GOOGLE_CLIENT_SECRET: ${MOCKY_MAIL_GOOGLE_CLIENT_SECRET:-}
+      MOCKY_MAIL_MS_CLIENT_ID: ${MOCKY_MAIL_MS_CLIENT_ID:-}
+      MOCKY_MAIL_MS_CLIENT_SECRET: ${MOCKY_MAIL_MS_CLIENT_SECRET:-}
+    volumes:
+      - mocky-mail-data:/data
+    # Only the proxy talks to it.
+    expose:
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.mocky-mail.rule: Host(`mail.example.com`)
+      traefik.http.routers.mocky-mail.entrypoints: websecure
+      traefik.http.routers.mocky-mail.tls.certresolver: letsencrypt
+      traefik.http.services.mocky-mail.loadbalancer.server.port: "8080"
+
+volumes:
+  mocky-mail-data:

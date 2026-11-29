@@ -116,3 +116,9 @@ Shift_JIS, GBK, Big5, EUC-KR and the other multi-byte character sets;
 `rustls-native-certs` (Apache-2.0 OR ISC OR MIT; the system's trusted roots
 on macOS and Linux); `schannel` (MIT; Windows' certificate stores); and, for
 tests only, `rcgen` (MIT OR Apache-2.0).
+
+The browser version's server (`apps/server`) adds `axum` (MIT, with
+`matchit`, `serde_path_to_error` and `multer`), `tower-http` (MIT),
+`tokio-util` (MIT), `argon2` (MIT OR Apache-2.0), `qrcode` (MIT OR
+Apache-2.0), `toml` (MIT OR Apache-2.0) and, for tests only,
+`tokio-tungstenite` and `http-body-util` (MIT).
