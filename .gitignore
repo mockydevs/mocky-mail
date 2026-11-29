@@ -9,3 +9,5 @@ coverage/
 .env
 .env.*
 dist-web/
+# The server example's Docker secrets (packaging/server/docker-compose.yml).
+packaging/server/secrets/

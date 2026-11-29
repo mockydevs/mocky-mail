@@ -368,7 +368,8 @@ pub async fn download(
     authed: Authed,
     Path(token): Path<String>,
 ) -> Result<Response, ApiError> {
-    let Some(download) = server.downloads.take(&token, &authed.user.id, now()) else {
+    let owner = crate::files::owner(&authed.user.id, &authed.session.id_hash);
+    let Some(download) = server.downloads.take(&token, &owner, now()) else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -439,6 +440,22 @@ pub async fn attachment(
         .into_response())
 }
 
+/// `text` safe inside HTML (element content or a quoted attribute).
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// A small page of its own (the sign-in window).
 fn page(status: StatusCode, title: &str, text: &str, close: bool) -> Response {
     let script = if close {
@@ -446,6 +463,8 @@ fn page(status: StatusCode, title: &str, text: &str, close: bool) -> Response {
     } else {
         ""
     };
+    // The text can carry what the provider sent back: escaped.
+    let (title, text) = (escape_html(title), escape_html(text));
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 1em;color:#1c2333}}@media(prefers-color-scheme:dark){{body{{background:#121620;color:#e8ecf4}}}}</style></head><body><h1>{title}</h1><p>{text}</p>{script}</body></html>"
     );
@@ -559,4 +578,24 @@ pub async fn oauth_done_script() -> Response {
         "window.setTimeout(function () { window.close(); }, 800);\n",
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_escape_what_they_show() {
+        assert_eq!(
+            escape_html("<script>alert('x')</script> & \"y\""),
+            "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;y&quot;"
+        );
+        let response = page(
+            StatusCode::OK,
+            "Sign-in didn't finish",
+            "<img src=x onerror=alert(1)>",
+            false,
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 }

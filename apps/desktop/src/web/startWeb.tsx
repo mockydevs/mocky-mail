@@ -10,7 +10,7 @@ import { createWebAuth } from './webAuth';
 export function startWeb(root: HTMLElement): void {
   createRoot(root).render(
     <StrictMode>
-      <WebApp auth={createWebAuth()} search={window.location.search} />
+      <WebApp auth={createWebAuth()} search={window.location.search} hash={window.location.hash} />
     </StrictMode>,
   );
 }

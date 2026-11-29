@@ -20,17 +20,26 @@ function phaseOf(state: SessionState): Phase {
   return { kind: 'signed-out', server: state.server, totp: state.totpRequired === true };
 }
 
-/** An invitation link: `?invite=<code>&email=<address>`. */
-export function invitation(search: string): { code: string; email: string } | null {
-  const params = new URLSearchParams(search);
-  const code = params.get('invite');
-  return code ? { code, email: params.get('email') ?? '' } : null;
+/**
+ * An invitation link: `#invite=<code>&email=<address>`. The code is in the
+ * fragment, which browsers never send, so it stays out of the server's and
+ * any proxy's logs. `?invite=…` (older links) still works.
+ */
+export function invitation(search: string, hash = ''): { code: string; email: string } | null {
+  for (const part of [hash.replace(/^#/, ''), search]) {
+    const params = new URLSearchParams(part);
+    const code = params.get('invite');
+    if (code) return { code, email: params.get('email') ?? '' };
+  }
+  return null;
 }
 
 interface Props {
   auth: WebAuth;
-  /** `location.search`: a message or compose tab, or an invitation. */
+  /** `location.search`: a message or compose tab (or an older invitation link). */
   search: string;
+  /** `location.hash`: an invitation. */
+  hash?: string;
   /** Replaceable in tests. */
   createApi?: (options: HttpMailApiOptions) => HttpMailApi;
 }
@@ -39,9 +48,9 @@ interface Props {
  * The browser version: the sign-in screens until someone is signed in, then
  * the same app as on the desktop, talking to mocky-mail-server.
  */
-export function WebApp({ auth, search, createApi = createHttpMailApi }: Props) {
+export function WebApp({ auth, search, hash = '', createApi = createHttpMailApi }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
-  const invite = useMemo(() => invitation(search), [search]);
+  const invite = useMemo(() => invitation(search, hash), [search, hash]);
 
   const load = useCallback(() => {
     auth.session().then(

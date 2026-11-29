@@ -140,7 +140,9 @@ fn serve(config: &Config) -> Result<(), String> {
                 let mut every = tokio::time::interval(Duration::from_mins(1));
                 loop {
                     every.tick().await;
-                    server.maintain();
+                    // Disk work: off the async threads.
+                    let server = std::sync::Arc::clone(&server);
+                    let _ = tokio::task::spawn_blocking(move || server.maintain()).await;
                 }
             })
         };

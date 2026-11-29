@@ -118,6 +118,9 @@ describe('the browser version', () => {
 
   it('reads invitation links', () => {
     expect(invitation('?invite=abc&email=a%40b.co')).toEqual({ code: 'abc', email: 'a@b.co' });
+    expect(invitation('', '#invite=xyz&email=c%40d.co')).toEqual({ code: 'xyz', email: 'c@d.co' });
+    expect(invitation('?m=1', '#invite=xyz')).toEqual({ code: 'xyz', email: '' });
+    expect(invitation('', '')).toBeNull();
     expect(invitation('?message=1')).toBeNull();
   });
 });
@@ -146,9 +149,10 @@ describe('Settings › Your sign-in', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Set up two-step sign-in' }));
     expect(await screen.findByRole('img', { name: /QR code/ })).toBeInTheDocument();
     expect(screen.getByText('ABCDEF')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Password'), 'my password!');
     await userEvent.type(screen.getByLabelText('Code from your app'), '654321');
     await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
-    expect(auth.confirmTotp).toHaveBeenCalledWith('654321');
+    expect(auth.confirmTotp).toHaveBeenCalledWith('my password!', '654321');
     expect(await screen.findByText('aaaa-bbbb-cccc-dddd')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'I’ve saved them' }));
     expect(refresh).toHaveBeenCalled();

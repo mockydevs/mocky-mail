@@ -43,7 +43,7 @@ export interface WebAuth {
   changePassword: (current: string, next: string) => Promise<void>;
   enrolTotp: () => Promise<TotpEnrolment>;
   /** The recovery codes, shown once. */
-  confirmTotp: (code: string) => Promise<string[]>;
+  confirmTotp: (password: string, code: string) => Promise<string[]>;
   disableTotp: (password: string, code: string) => Promise<void>;
 }
 
@@ -110,8 +110,8 @@ export function createWebAuth(options: Options = {}): WebAuth {
       await send('POST', '/api/auth/password', { current, next });
     },
     enrolTotp: () => send<TotpEnrolment>('POST', '/api/auth/totp/enrol', {}),
-    confirmTotp: (code) =>
-      send<{ recoveryCodes: string[] }>('POST', '/api/auth/totp/confirm', { code }).then((r) => r.recoveryCodes),
+    confirmTotp: (password, code) =>
+      send<{ recoveryCodes: string[] }>('POST', '/api/auth/totp/confirm', { password, code }).then((r) => r.recoveryCodes),
     disableTotp: async (password, code) => {
       await send('POST', '/api/auth/totp/disable', { password, code });
     },

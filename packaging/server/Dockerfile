@@ -3,11 +3,15 @@
 #
 #   docker build -f packaging/server/Dockerfile -t mocky-mail-server .
 #
+# Base images are pinned to exact versions. Pin them by digest as well
+# (`image:tag@sha256:…`) where the build runs (CI, or Renovate/Dependabot
+# keeping the digests current): a tag can be moved, a digest can't.
+#
 # See docs/server.md for the settings it needs (MOCKY_SERVER_MASTER_KEY
 # above all).
 
 # --- The interface, built for the browser ----------------------------------
-FROM node:24-bookworm-slim AS web
+FROM node:24.11.1-bookworm-slim AS web
 WORKDIR /src/apps/desktop
 COPY apps/desktop/package.json apps/desktop/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -15,14 +19,14 @@ COPY apps/desktop/ ./
 RUN npm run build:web
 
 # --- The server -------------------------------------------------------------
-FROM rust:1.95-bookworm AS server
+FROM rust:1.95.0-bookworm AS server
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p mocky-mail-server \
     && strip target/release/mocky-mail-server
 
 # --- What runs ------------------------------------------------------------
-FROM debian:bookworm-slim
+FROM debian:12.12-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tini \
     && rm -rf /var/lib/apt/lists/* \

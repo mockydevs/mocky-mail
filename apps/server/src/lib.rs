@@ -148,10 +148,15 @@ impl Server {
         for path in self.downloads.purge(now) {
             let _ = std::fs::remove_file(path);
         }
-        for user in self.users.all() {
-            let dirs = user.host.dirs();
-            files::sweep(&dirs.uploads, files::LEFTOVER_SECS);
-            files::sweep(&dirs.downloads, files::LEFTOVER_SECS);
+        // Every user's leftovers, running or not (a restart or a stopped
+        // user leaves files behind too).
+        let users_dir = self.config.data_dir.join("users");
+        if let Ok(entries) = std::fs::read_dir(&users_dir) {
+            for entry in entries.flatten() {
+                let root = entry.path();
+                files::sweep(&root.join("uploads"), files::LEFTOVER_SECS);
+                files::sweep(&root.join("downloads"), files::LEFTOVER_SECS);
+            }
         }
         self.users.stop_idle(now, self.config.stop_after_secs);
     }
@@ -174,10 +179,14 @@ impl Server {
             .map_err(|e| e.to_string())?;
         let mut link = self.config.public_url.clone();
         link.set_path("/");
-        link.query_pairs_mut()
-            .clear()
+        link.set_query(None);
+        // In the fragment, which browsers don't send: the code never
+        // reaches this server's or a proxy's request log.
+        let fragment = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("invite", &code)
-            .append_pair("email", &email);
+            .append_pair("email", &email)
+            .finish();
+        link.set_fragment(Some(&fragment));
         Ok(link.to_string())
     }
 

@@ -253,17 +253,34 @@ async fn totp_enrolment_and_the_second_step() {
         .post(
             &server,
             "/api/auth/totp/confirm",
-            json!({ "code": "000000" }),
+            json!({ "password": PASSWORD, "code": "000000" }),
         )
         .await;
     if code(now / 30) != "000000" {
         assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     }
-    let confirmed = client
+    // Turning it on needs the password too.
+    let no_password = client
+        .post(
+            &server,
+            "/api/auth/totp/confirm",
+            json!({ "password": "not the password", "code": code(now / 30) }),
+        )
+        .await;
+    assert_eq!(no_password.status, StatusCode::FORBIDDEN);
+    let missing = client
         .post(
             &server,
             "/api/auth/totp/confirm",
             json!({ "code": code(now / 30) }),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    let confirmed = client
+        .post(
+            &server,
+            "/api/auth/totp/confirm",
+            json!({ "password": PASSWORD, "code": code(now / 30) }),
         )
         .await;
     assert_eq!(confirmed.status, StatusCode::OK, "{:?}", confirmed.json());
@@ -424,12 +441,13 @@ async fn registration_can_be_closed_or_by_invitation() {
     );
     let link = invite.server.invite("Ann@example.com", 7).unwrap();
     let url = url::Url::parse(&link).unwrap();
-    let code = url
-        .query_pairs()
+    // In the fragment, never sent to the server.
+    assert_eq!(url.query(), None);
+    let code = url::form_urlencoded::parse(url.fragment().unwrap().as_bytes())
         .find(|(k, _)| k == "invite")
         .map(|(_, v)| v.into_owned())
         .unwrap();
-    assert!(link.starts_with("https://mail.example.test/?invite="));
+    assert!(link.starts_with("https://mail.example.test/#invite="));
     assert_eq!(
         register_with(Some(code.clone()), "bob@example.com").await,
         StatusCode::FORBIDDEN

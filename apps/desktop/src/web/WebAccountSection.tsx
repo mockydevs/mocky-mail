@@ -134,13 +134,14 @@ function TwoStep() {
 
   const confirm = (event: SyntheticEvent) => {
     event.preventDefault();
-    if (code.trim() === '') {
-      setError('Enter the 6-digit code your app shows.');
+    const typed = password.current?.value ?? '';
+    if (typed === '' || code.trim() === '') {
+      setError('Enter your password and the 6-digit code your app shows.');
       return;
     }
     setBusy(true);
     setError(null);
-    web.auth.confirmTotp(code.trim()).then((recovery) => {
+    web.auth.confirmTotp(typed, code.trim()).then((recovery) => {
       setBusy(false);
       setCode('');
       setEnrolment(null);
@@ -253,11 +254,17 @@ function TwoStep() {
         <h3 id={`${id}-title`} className="web-account__title">
           Set up two-step sign-in
         </h3>
-        <p>Scan this with an authenticator app (such as Aegis, Google Authenticator or 1Password), then enter the code it shows.</p>
+        <p>Scan this with an authenticator app (such as Aegis, Google Authenticator or 1Password), then enter your password and the code it shows.</p>
         {enrolment.qrCode && <img className="web-account__qr" src={enrolment.qrCode} alt="QR code for your authenticator app" width={200} height={200} />}
         <p className="form-hint">
           Can’t scan it? Enter this key instead: <code className="web-account__secret">{enrolment.secret}</code>
         </p>
+        <div className="form-field">
+          <label className="form-field__label" htmlFor={`${id}-password`}>
+            Password
+          </label>
+          <PasswordField id={`${id}-password`} inputRef={password} autoComplete="current-password" />
+        </div>
         {codeField('Code from your app')}
         {errorLine}
         <div className="web-account__buttons">

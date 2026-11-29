@@ -465,19 +465,22 @@ pub async fn totp_enrol(
 }
 
 /// `POST /api/auth/totp/confirm`: turn TOTP on with a code from the new
-/// secret; the recovery codes, shown once.
+/// secret and the password; the recovery codes, shown once.
 pub async fn totp_confirm(
     State(server): State<Arc<Server>>,
     authed: Authed,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let input: CodeInput = json_body(&headers, &body)?;
+    let input: PasswordAndCode = json_body(&headers, &body)?;
     let Some(sealed) = &authed.user.totp_pending else {
         return Err(ApiError::invalid(
             "Start setting up two-step sign-in first.",
         ));
     };
+    // Someone at an unattended, signed-in browser can't lock the owner
+    // out with a device of their own.
+    check_password(&server, &authed.user, input.password).await?;
     let secret = totp_secret(&server, &authed.user, sealed)?;
     let Some(step) = totp::matching_step(&secret, &input.code, now()) else {
         return Err(ApiError::invalid(
@@ -497,7 +500,7 @@ pub async fn totp_confirm(
 }
 
 #[derive(Deserialize)]
-struct DisableInput {
+struct PasswordAndCode {
     password: String,
     code: String,
 }
@@ -509,7 +512,7 @@ pub async fn totp_disable(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let input: DisableInput = json_body(&headers, &body)?;
+    let input: PasswordAndCode = json_body(&headers, &body)?;
     check_password(&server, &authed.user, input.password).await?;
     let now = now();
     let account_try = server

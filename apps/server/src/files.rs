@@ -41,14 +41,21 @@ pub struct DownloadReady {
 /// A file waiting to be downloaded once.
 #[derive(Debug, Clone)]
 pub struct Download {
-    /// Whose it is: only their session may fetch it.
-    pub user_id: String,
+    /// Whose it is (`<user id>/<session id hash>`): only the session that
+    /// saved it may fetch it, so a token seen in a log is no use.
+    pub owner: String,
     /// The file.
     pub path: PathBuf,
     /// The name to save it under.
     pub file_name: String,
     /// The token stops working then.
     pub expires_at: u64,
+}
+
+/// Who a download is for: the user and the session that saved it.
+#[must_use]
+pub fn owner(user_id: &str, session: &str) -> String {
+    format!("{user_id}/{session}")
 }
 
 /// Download tokens, for every user.
@@ -64,13 +71,14 @@ impl Downloads {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Offer `path` to `user_id` once, for a short while; the token.
+    /// Offer `path` to `owner` (see [`owner()`]) once, for a short while;
+    /// the token.
     ///
     /// # Errors
     /// When there is no randomness for the token.
     pub fn add(
         &self,
-        user_id: &str,
+        owner: &str,
         path: PathBuf,
         file_name: &str,
         now: u64,
@@ -79,7 +87,7 @@ impl Downloads {
         self.lock().insert(
             token.clone(),
             Download {
-                user_id: user_id.to_owned(),
+                owner: owner.to_owned(),
                 path,
                 file_name: file_name.to_owned(),
                 expires_at: now.saturating_add(DOWNLOAD_SECS),
@@ -88,12 +96,12 @@ impl Downloads {
         Ok(token)
     }
 
-    /// Use a token: the download when it is `user_id`'s and still valid.
-    /// Another user's token is left alone (and looks like no token).
-    pub fn take(&self, token: &str, user_id: &str, now: u64) -> Option<Download> {
+    /// Use a token: the download when it is `owner`'s and still valid.
+    /// Anyone else's token is left alone (and looks like no token).
+    pub fn take(&self, token: &str, owner: &str, now: u64) -> Option<Download> {
         let mut entries = self.lock();
         let entry = entries.get(token)?;
-        if entry.user_id != user_id {
+        if entry.owner != owner {
             return None;
         }
         let entry = entries.remove(token)?;

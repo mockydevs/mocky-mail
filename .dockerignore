@@ -1,9 +1,25 @@
-# Kept out of the server image's build context (packaging/server/Dockerfile).
+# Kept out of the server image's build context (packaging/server/Dockerfile):
+# build output, dependencies, and anything that may hold a secret.
 target/
+**/target/
 **/node_modules/
 apps/desktop/dist/
 apps/desktop/dist-web/
 apps/desktop/src-tauri/gen/
-apps/desktop/src-tauri/target/
 .git/
 site/
+# Secrets: environment files, keys, certificates, a secrets folder.
+.env
+.env.*
+**/.env
+**/.env.*
+*.key
+**/*.key
+*.pem
+**/*.pem
+*.p12
+**/*.p12
+*.pfx
+**/*.pfx
+secrets/
+**/secrets/

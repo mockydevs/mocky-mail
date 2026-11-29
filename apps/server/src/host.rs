@@ -312,7 +312,9 @@ impl Host for ServerHost {
         mime_type: &str,
     ) -> AppResult<Option<String>> {
         let _ = mime_type;
-        let Ok(downloads) = CALL.try_with(|call| Arc::clone(&call.downloads)) else {
+        let Ok((downloads, session)) =
+            CALL.try_with(|call| (Arc::clone(&call.downloads), call.session.clone()))
+        else {
             return Err(not_in_browser("Saving files outside a request"));
         };
         let slot = crate::crypto::hex_id().map_err(|e| AppError::internal(e.to_string()))?;
@@ -328,7 +330,12 @@ impl Host for ServerHost {
         }
         let token = self
             .downloads
-            .add(&self.user_id, target, file_name, now())
+            .add(
+                &crate::files::owner(&self.user_id, &session),
+                target,
+                file_name,
+                now(),
+            )
             .map_err(|e| AppError::internal(e.to_string()))?;
         lock(&downloads).push(DownloadReady {
             token,
