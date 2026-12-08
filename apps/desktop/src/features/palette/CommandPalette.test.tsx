@@ -16,6 +16,16 @@ async function openPalette(setup: Parameters<typeof renderApp>[0] = {}) {
 }
 
 describe('the command palette', () => {
+  // "Today" for the calendar: Fri 13 Nov 2026, like the sample mail.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-13T09:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('opens with Ctrl+K (or Cmd+K), with the search box focused, and Esc closes it', async () => {
     const { user } = await openPalette();
     const box = palette().getByRole('combobox', { name: 'Find a command' });
