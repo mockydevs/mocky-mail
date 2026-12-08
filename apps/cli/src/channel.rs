@@ -283,6 +283,31 @@ pub mod tests {
                 "list_folders" => Ok(json!([
                     { "id": "f1", "accountId": "a1", "name": "Inbox", "path": "INBOX", "role": "inbox", "unread": 2, "total": 9 }
                 ])),
+                "read_attachment" => Ok(match args.get("index").and_then(Value::as_u64) {
+                    Some(0) => json!({
+                        "messageId": "m1", "index": 0, "fileName": "quote.pdf", "mimeType": "application/pdf",
+                        "size": 900, "format": "pdf", "text": "Total KES 120,000", "offset": 0,
+                        "totalChars": 40, "nextOffset": 17, "image": null, "note": null
+                    }),
+                    _ => json!({
+                        "messageId": "m1", "index": 1, "fileName": "site.jpg", "mimeType": "image/jpeg",
+                        "size": 4, "format": "image", "text": null, "offset": 0, "totalChars": 0,
+                        "nextOffset": null, "image": { "mimeType": "image/jpeg", "data": "/9j/" }, "note": null
+                    }),
+                }),
+                "attach_file" if self.full => {
+                    let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                    Ok(
+                        json!({ "path": format!("/cache/attachments/{name}"), "fileName": name, "size": 900 }),
+                    )
+                }
+                "save_attachment_to" if self.full => {
+                    let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+                    Ok(
+                        json!({ "path": format!("{path}/quote.pdf"), "fileName": "quote.pdf", "mimeType": "application/pdf", "size": 900 }),
+                    )
+                }
                 "send_message" if self.full => Ok(json!({ "id": "o1" })),
                 "send_message" => Err(CallError::new(
                     "invalid",

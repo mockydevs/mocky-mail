@@ -48,39 +48,39 @@ const MAX_IDLE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
-    account_id: String,
-    to: String,
-    cc: String,
-    bcc: String,
-    subject: String,
-    body_text: String,
-    in_reply_to: Option<String>,
-    references: Vec<String>,
-    attachments: Vec<DraftAttachment>,
-    reply_to_message_id: Option<String>,
+    pub(crate) account_id: String,
+    pub(crate) to: String,
+    pub(crate) cc: String,
+    pub(crate) bcc: String,
+    pub(crate) subject: String,
+    pub(crate) body_text: String,
+    pub(crate) in_reply_to: Option<String>,
+    pub(crate) references: Vec<String>,
+    pub(crate) attachments: Vec<DraftAttachment>,
+    pub(crate) reply_to_message_id: Option<String>,
     /// Message-ID of the saved draft this replaces.
     #[serde(default)]
-    draft_message_id: Option<String>,
+    pub(crate) draft_message_id: Option<String>,
     /// High or low importance, sent as headers; normal sends none.
     #[serde(default)]
-    importance: Importance,
+    pub(crate) importance: Importance,
     /// Rich-text compose: the HTML as written. Sent cleaned, with a
     /// plain-text part made from it; `body_text` is then only a fallback.
     #[serde(default)]
-    body_html: Option<String>,
+    pub(crate) body_html: Option<String>,
     /// Ask for a read receipt (`Disposition-Notification-To`: the account).
     #[serde(default)]
-    request_read_receipt: bool,
+    pub(crate) request_read_receipt: bool,
     /// Sign it; left out: as Settings `signByDefault` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sign: Option<bool>,
+    pub(crate) sign: Option<bool>,
     /// Encrypt it to every recipient and the sender; left out: as Settings
     /// `encryptWhenPossible` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    encrypt: Option<bool>,
+    pub(crate) encrypt: Option<bool>,
     /// S/MIME or `OpenPGP`; left out: the account's preferred kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    security_kind: Option<mail_sync::security::SecurityKind>,
+    pub(crate) security_kind: Option<mail_sync::security::SecurityKind>,
 }
 
 impl Draft {
@@ -174,7 +174,7 @@ fn rich_parts(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboxDto {
-    id: String,
+    pub(crate) id: String,
     account_id: String,
     to: Vec<Mailbox>,
     subject: String,
@@ -377,6 +377,22 @@ pub(crate) fn folder_path(
         .map(|f| f.path))
 }
 
+/// The shortest time a program's message waits in the Outbox, seconds,
+/// whatever Settings › Undo Send says: an AI tool's message can always be
+/// taken back.
+pub const AUTOMATION_UNDO_SECS: u64 = 10;
+
+/// How long a new message waits before sending: Undo Send's setting, and
+/// at least [`AUTOMATION_UNDO_SECS`] for a program's.
+fn undo_delay(ctx: &Ctx) -> AppResult<u64> {
+    let chosen = u64::from(crate::settings::load(&ctx.state)?.undo_send_secs);
+    Ok(if ctx.from_automation() {
+        chosen.max(AUTOMATION_UNDO_SECS)
+    } else {
+        chosen
+    })
+}
+
 /// `send_message`: queue it; the worker sends it.
 pub async fn send_message(ctx: &Ctx, draft: Draft) -> AppResult<OutboxDto> {
     let state = &ctx.state;
@@ -405,10 +421,7 @@ pub async fn send_message(ctx: &Ctx, draft: Draft) -> AppResult<OutboxDto> {
         message_id_header: Some(built.message_id),
         reply_to_message_id: draft.reply_to_message_id.clone(),
         sent_folder_hint: folder_path(state, &account.id, FolderRole::Sent)?,
-        item: OutboxItem::scheduled(
-            created_at,
-            u64::from(crate::settings::load(state)?.undo_send_secs),
-        ),
+        item: OutboxItem::scheduled(created_at, undo_delay(ctx)?),
     })?;
     // The message is queued. A failure tidying up the saved draft must not
     // be reported as a failed send, or the user sends it a second time.
@@ -424,7 +437,7 @@ pub async fn send_message(ctx: &Ctx, draft: Draft) -> AppResult<OutboxDto> {
 
 /// Forget a saved draft locally at once and remove it on the server (now,
 /// or when back online).
-fn remove_saved_draft(
+pub(crate) fn remove_saved_draft(
     ctx: &Ctx,
     state: &AppState,
     account_id: &str,
@@ -462,7 +475,7 @@ const DRAFT_FLAGS: &str = "(\\Draft \\Seen)";
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftSaved {
-    draft_message_id: String,
+    pub(crate) draft_message_id: String,
 }
 
 /// `save_draft`: stores it in the account's Drafts folder on the server,
@@ -561,6 +574,16 @@ fn changed_meanwhile() -> AppError {
 pub fn outbox_send_now(ctx: &Ctx, id: String) -> AppResult<()> {
     let state = &ctx.state;
     let before = state.store.get_outbox(&id)?.entry.item;
+    // A program may retry a message, but not cut short the time the user
+    // has to undo it.
+    if ctx.from_automation()
+        && before.attempts == 0
+        && matches!(before.state, OutboxState::Queued { next_attempt_at, .. } if next_attempt_at > now())
+    {
+        return Err(AppError::invalid(
+            "This message is still waiting so it can be undone; it sends by itself in a few seconds. Only Mocky Mail's own window can send it sooner.",
+        ));
+    }
     let mut item = before.clone();
     transition(item.send_now(now()))?;
     if !replace(ctx, state, &id, &before, &item)? {
@@ -673,6 +696,49 @@ pub async fn outbox_edit(ctx: &Ctx, id: String) -> AppResult<Draft> {
         importance: summary.importance,
         body_html: rich_html_of(&body),
         request_read_receipt: mail_core::receipts::requested(&message.raw).is_some(),
+        sign: signed.map(|_| true),
+        encrypt: encrypted.map(|_| true),
+        security_kind: encrypted.or(signed),
+    })
+}
+
+/// A message saved in Drafts, as a [`Draft`] to change or send: saving or
+/// sending it replaces that saved copy. Its attachments are copied to the
+/// app's cache, as for a forward.
+///
+/// # Errors
+/// `not_found` for an unknown message; download and parsing errors.
+pub async fn draft_from_saved(ctx: &Ctx, message_id: &str) -> AppResult<Draft> {
+    let state = &ctx.state;
+    let stored = state.store.get_message(message_id)?;
+    let raw = sync::body_now(state, message_id).await?;
+    // Encrypted drafts are saved encrypted to the sender.
+    let (shown, signed, encrypted) = crate::security::open_own_copy(state, &raw)?;
+    let summary = parse_summary(&shown)?;
+    let body = parse_body(&shown)?;
+    let attachments = copy_attachments(state, &shown, &format!("draft-{message_id}")).await?;
+    let text = match (&body.text, &body.html) {
+        (Some(text), _) => text.clone(),
+        (None, Some(html)) => {
+            mail_core::rich::html_to_text(&sanitize_html(html, RemoteContent::Block).html)
+        }
+        (None, None) => String::new(),
+    };
+    Ok(Draft {
+        account_id: stored.item.account_id,
+        to: join(&summary.to),
+        cc: join(&summary.cc),
+        bcc: join(&bcc_in(&raw)),
+        subject: summary.subject,
+        body_text: text,
+        in_reply_to: summary.in_reply_to,
+        references: summary.references,
+        attachments,
+        reply_to_message_id: None,
+        draft_message_id: stored.message_id_header,
+        importance: summary.importance,
+        body_html: rich_html_of(&body),
+        request_read_receipt: mail_core::receipts::requested(&raw).is_some(),
         sign: signed.map(|_| true),
         encrypt: encrypted.map(|_| true),
         security_kind: encrypted.or(signed),

@@ -491,7 +491,9 @@ pub async fn answer(ctx: &Ctx, session: &Session, line: &str) -> Answer {
             settings.insert("automation".into(), json!(session.mode.as_str()));
         }
     }
-    match registry::dispatch(ctx, name, args).await {
+    // Marked as a program's: what it sends keeps an undo window, and it
+    // can't skip that window with outbox_send_now.
+    match registry::dispatch(&ctx.for_automation(), name, args).await {
         Ok(value) => Answer::Reply(json!({ "id": id, "ok": value })),
         Err(error) => Answer::Reply(json!({ "id": id, "error": error })),
     }

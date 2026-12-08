@@ -29,3 +29,9 @@ tokio = { version = "1.54.1", features = ["sync", "time", "macros", "fs", "proce
 # own Rust backend (miniz_oxide) does the compressing.
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Text out of attachments for AI tools (`read_attachment`): PDFs (MIT),
+# Office and OpenDocument XML (MIT), and older Windows text encodings
+# (MIT OR Apache-2.0).
+pdf-extract = "0.12.1"
+quick-xml = "0.42.0"
+encoding_rs = "0.8.44"
