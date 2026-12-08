@@ -18,6 +18,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 pub mod accounts;
+pub mod assistant;
 pub mod attachments;
 pub mod automation;
 pub mod calendar;
@@ -30,6 +31,7 @@ pub mod ctx;
 pub mod error;
 pub mod events;
 pub mod ews_sync;
+pub mod extract;
 pub mod files;
 pub mod folders;
 pub mod host;

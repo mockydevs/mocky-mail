@@ -79,6 +79,18 @@ pub enum Command {
         body: String,
         /// `--html`: a file with the HTML body.
         html: Option<PathBuf>,
+        /// `--attach`: files to attach (repeatable).
+        attach: Vec<PathBuf>,
+    },
+    /// `attachment <message-id> <index>`.
+    Attachment {
+        /// The message.
+        id: String,
+        /// Which attachment, from 0 (as `read` lists them).
+        index: usize,
+        /// `--save`: a folder or file to save it to, instead of printing
+        /// its text.
+        save: Option<PathBuf>,
     },
     /// `mcp`.
     Mcp,
@@ -110,6 +122,8 @@ const VALUED: &[&str] = &[
     "--subject",
     "--body",
     "--html",
+    "--attach",
+    "--save",
 ];
 
 fn split(arguments: &[String]) -> Result<Words, String> {
@@ -154,6 +168,14 @@ impl Words {
     fn take(&mut self, name: &str) -> Option<String> {
         let at = self.options.iter().position(|(n, _)| n == name)?;
         self.options.remove(at).1
+    }
+
+    fn take_all(&mut self, name: &str) -> Vec<String> {
+        let mut values = Vec::new();
+        while let Some(value) = self.take(name) {
+            values.push(value);
+        }
+        values
     }
 
     fn flag(&mut self, names: &[&str]) -> bool {
@@ -288,6 +310,27 @@ pub fn parse(arguments: &[String]) -> Result<(Options, Command), String> {
                 subject: words.take("--subject").unwrap_or_default(),
                 body: words.take("--body").unwrap_or_default(),
                 html: words.take("--html").map(PathBuf::from),
+                attach: words
+                    .take_all("--attach")
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+            }
+        }
+        "attachment" => {
+            at_most(2)?;
+            let id = rest
+                .first()
+                .cloned()
+                .ok_or("attachment needs a message id and an attachment number")?;
+            let index = rest
+                .get(1)
+                .and_then(|n| n.parse::<usize>().ok())
+                .ok_or("attachment needs the attachment's number (0 for the first)")?;
+            Command::Attachment {
+                id,
+                index,
+                save: words.take("--save").map(PathBuf::from),
             }
         }
         other => return Err(format!("there is no command called {other}")),

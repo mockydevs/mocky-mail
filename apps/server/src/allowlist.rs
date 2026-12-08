@@ -142,6 +142,62 @@ pub const HOSTED: &[&str] = &[
 /// Not on the web, and why.
 pub const EXCLUDED: &[(&str, &str)] = &[
     (
+        "read_attachment",
+        "for AI tools on the user's own computer; reading PDFs on a shared server would let one user slow it for all",
+    ),
+    (
+        "download_attachment",
+        "writes a copy for programs on the same computer; the browser downloads attachments itself",
+    ),
+    (
+        "save_attachment_to",
+        "writes to a path on the computer, which on a server is the server's disk",
+    ),
+    (
+        "attach_file",
+        "reads a path on the computer, which on a server is the server's disk",
+    ),
+    (
+        "search_messages",
+        "a shortcut for AI tools; the web interface searches with list_messages",
+    ),
+    (
+        "list_drafts",
+        "a shortcut for AI tools; the web interface lists Drafts with list_messages",
+    ),
+    (
+        "get_draft",
+        "a shortcut for AI tools; the web interface continues drafts with get_message and attachments_for_draft",
+    ),
+    (
+        "create_draft",
+        "for AI tools; takes files by path, and the web interface saves drafts with save_draft",
+    ),
+    (
+        "update_draft",
+        "for AI tools; takes files by path, and the web interface saves drafts with save_draft",
+    ),
+    (
+        "delete_draft",
+        "a shortcut for AI tools; the web interface uses move_messages",
+    ),
+    (
+        "send_draft",
+        "a shortcut for AI tools; the web interface sends with send_message",
+    ),
+    (
+        "send_email",
+        "for AI tools; takes files by path, and the web interface sends with send_message",
+    ),
+    (
+        "reply_to_message",
+        "for AI tools; takes files by path, and the web interface writes replies itself",
+    ),
+    (
+        "forward_message",
+        "for AI tools; takes files by path, and the web interface writes forwards itself",
+    ),
+    (
         "open_attachment",
         "opens a file on the computer; the browser downloads it instead",
     ),

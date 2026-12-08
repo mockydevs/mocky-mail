@@ -155,6 +155,29 @@ type ListQuery = {
 type MessagePage = { items: MessageListItem[]; total: number };
 
 type DraftAttachment = { path: string; fileName: string; size: number };
+// read_attachment: an attachment's text, a page at a time, or a photo.
+type AttachmentContent = {
+  messageId: string; index: number; fileName: string; mimeType: string; size: number;
+  format: "text" | "html" | "pdf" | "word" | "spreadsheet" | "presentation" | "openDocument"
+        | "email" | "image" | null;   // null: no text to read here (a program, an archive, a scan)
+  text: string | null;               // from `offset`, at most `maxChars` characters
+  offset: number; totalChars: number;
+  nextOffset: number | null;         // more text follows: ask again with this offset
+  image: { mimeType: string; data: string } | null;   // a photo up to 3.75 MB, base64
+  note: string | null;               // why there is no text, or that only the first 2,000,000 characters are read
+};
+// download_attachment, save_attachment_to: where the copy was written.
+type SavedAttachment = { path: string; fileName: string; mimeType: string; size: number };
+// create_draft, update_draft (and reply/forward saved as drafts).
+type DraftResult = {
+  draftMessageId: string;            // names the draft in get/update/send/delete_draft straight away
+  accountId: string; to: string; cc: string; subject: string; attachments: string[];   // file names
+};
+type ComposeResult = {               // reply_to_message, forward_message
+  draft: DraftResult | null;         // send false (the default)
+  queued: OutboxEntry | null;        // send true: in the Outbox, sent once the undo time passes
+  skippedAttachments: string[];      // the original's programs and scripts, which can't be sent
+};
 type Draft = {
   accountId: string; to: string; cc: string; bcc: string;   // as typed; backend validates
   subject: string; bodyText: string;
@@ -494,12 +517,26 @@ be turned into a file, and its text is the body when the message has no other.
 | `preview_attachment` | `{ messageId, index }` | raw bytes (`ArrayBuffer`) for the in-app preview; rejects `invalid` unless the file's own bytes are a PNG/JPEG/GIF/WebP photo, a PDF or plain text, up to 30 MB |
 | `open_attachment` | `{ messageId, index }` | `void` (copies it to the app cache and opens it in the device's app for its type; programs and scripts are refused with `invalid`) |
 | `pick_attachments` | | `DraftAttachment[]` (open-file dialog; on Android the system picker, each file copied into the app cache) |
+| `read_attachment` | `{ messageId, index, offset?, maxChars? }` | `AttachmentContent` (for AI tools: the text of a PDF, `.docx`, `.xlsx` (sheet by sheet, cells split by tabs), `.pptx` (slide by slide), `.odt`/`.ods`/`.odp`, text, CSV, JSON, web page or attached `.eml`, judged by name and checked against the bytes; `maxChars` default 100,000, at most 400,000; a photo comes back as `image`. Nothing is written to disk. Untrusted input: zips capped at 64 MB a part and 192 MB in all, PDFs read on a thread of their own for at most 45 s, two at a time. A file with no text gets `format: null` and a `note`, not an error) |
+| `download_attachment` | `{ messageId, index }` | `SavedAttachment` (a copy under the cache's `opened/` folder, emptied at start-up, for other programs to open; programs, scripts and files that run code when opened are refused `invalid`. Read only mode allows it) |
+| `save_attachment_to` | `{ messageId, index, path, overwrite? }` | `SavedAttachment` (writes to a full path: a folder (under the attachment's name) or a file name in an existing folder. `invalid` for an existing file unless `overwrite`, for programs and scripts (by the attachment's name, the new name or the bytes), and for paths a program may not name (see `attach_file`)) |
+| `attach_file` | `{ path }` | `DraftAttachment` (a file by full path, for a Draft built by a program: checked like a picked file (100 MB, no programs or scripts), copied into the app cache, and allowed to be attached. Refused `invalid`: relative paths, hidden files and folders (any part starting with `.`), key and password files (`id_rsa…`, `.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`, `automation-token`, …), Mocky Mail's data and cache folders (apart from its own draft and download copies), `AppData` on Windows apart from `AppData\Local\Temp`, `~/Library` on macOS apart from its caches and cloud drives, `/proc`, `/sys` and `/dev`. Links are followed before checking) |
+| `search_messages` | `{ query, accountId?, limit?, offset?, threads? }` | `MessagePage` (`list_messages` with `searchScope` `all` (or `account` with an account), filter `all`; `limit` default 25, at most 100) |
+| `list_drafts` | `{ accountId?, limit?, offset? }` | `MessagePage` (the Drafts folders, newest first; `limit` default 25, at most 100) |
+| `get_draft` | `{ id }` | `Draft` (a message in a Drafts folder, by its id or by the `draftMessageId` a save returned (waited for up to 20 s until the sync brings it in); attachments copied as for `attachments_for_draft`; `invalid` for a message in another folder) |
+| `create_draft` | `{ from?, to?, cc?, bcc?, subject?, body?, html?, attachmentPaths?, signature? }` | `DraftResult` (`from`: an account's id or address, optional with one account; addresses checked first; `attachmentPaths` as `attach_file` takes them, at most 20; the account's new-message signature unless `signature: false`; then `save_draft`) |
+| `update_draft` | `{ id, to?, cc?, bcc?, subject?, body?, html?, attachmentPaths?, removeAttachments? }` | `DraftResult` (the draft as `get_draft` reads it, with the fields given replaced; `body`/`html` replace the whole text; `attachmentPaths` adds, `removeAttachments` removes by file name; saved over the old copy, which a compose window holding it doesn't learn about) |
+| `delete_draft` | `{ id }` | `void` (moves it to Trash) |
+| `send_draft` | `{ id }` | `OutboxEntry` (`send_message` with the draft as saved) |
+| `send_email` | `{ from?, to, cc?, bcc?, subject, body, html?, attachmentPaths?, signature? }` | `OutboxEntry` (as `create_draft`, then `send_message`; `invalid` with no recipient) |
+| `reply_to_message` | `{ id, body, html?, replyAll?, attachmentPaths?, includeAttachments?, quote?, signature?, send? }` | `ComposeResult` (recipients by `mail_core::compose::reply_recipients` (Reply-To first, the user's own addresses never, To and Cc with `replyAll`), `Re:` subject, `In-Reply-To`/`References`, the original quoted under the reply signature unless `quote: false` (`data-mocky-quote` around it with `html`), the original's attachments with `includeAttachments`; saved as a draft unless `send: true`) |
+| `forward_message` | `{ id, to, cc?, bcc?, body?, html?, attachmentPaths?, includeAttachments?, signature?, send? }` | `ComposeResult` (`Fwd:` subject, `References`, a "Forwarded message" header and the original's text, its attachments unless `includeAttachments: false` (programs and scripts left out and listed in `skippedAttachments`); saved as a draft unless `send: true`) |
 | `check_draft` | `{ draft }` | `{ estimatedBytes: number; limitBytes: number }` or rejects `invalid`/`too_large` |
 | `send_message` | `{ draft }` | `OutboxEntry` (validated, queued and held for `Settings.undoSendSecs` so `outbox_edit`/`outbox_cancel` can undo it; outbox worker then sends; removes the saved draft `draft.draftMessageId` if set) |
 | `attachments_for_draft` | `{ messageId }` | `DraftAttachment[]` (copies of a message's attachments, usable in a Draft: forwarding, continuing a draft) |
 | `save_draft` | `{ draft }` | `{ draftMessageId: string }` (stored in Drafts, built exactly as it would be sent (a rich-text draft keeps its HTML, marks and pictures); replaces `draft.draftMessageId` if set; pass the returned id on the next save) |
 | `list_outbox` | | `OutboxEntry[]` |
-| `outbox_send_now` | `{ id }` | `void` |
+| `outbox_send_now` | `{ id }` | `void` (from a program over the automation channel, `invalid` while the message is still in its first undo wait: a program may retry a message, not cut short the time to undo it) |
 | `outbox_cancel` | `{ id }` | `void` |
 | `outbox_edit` | `{ id }` | `Draft` (removes it from the outbox; `bodyHtml` for a rich-text message, `requestReadReceipt` as it was) |
 | `sync_now` | `{ accountId: string \| null }` | `void` |
@@ -635,8 +672,16 @@ closed whenever the setting changes:
 - **Modes**: `read` runs only commands with `writes: false`; `full` runs every command with
   `remote: true`. Never remotely: pickers and save dialogs, windows, browser sign-in
   (`add_oauth_account`, `reconnect_account`, `connect_calendar_and_contacts`), opening links and
-  files, printing, installing updates, what the app was started with, files by path, and
-  `reset_automation_token`. `set_settings` from a program keeps `automation` as it is.
+  files, printing, installing updates, what the app was started with, importing opened files by
+  path, and `reset_automation_token`. `set_settings` from a program keeps `automation` as it is.
+- **Files**: in `read`, a program may read attachments (`read_attachment`) and keep copies in the
+  app's cache (`download_attachment`); `full` adds saving one where it says
+  (`save_attachment_to`) and attaching files by path (`attach_file`, `attachmentPaths`), with
+  the path rules under `attach_file`. Programs, scripts and files that run code when opened are
+  never written for a program.
+- **Sending**: a message a program sends waits in the Outbox for at least 10 seconds
+  (`Settings.undoSendSecs` if longer), even with Undo Send off, and `outbox_send_now` can't
+  cut that short; the user can undo it from the Outbox meanwhile.
 
 ## Events
 

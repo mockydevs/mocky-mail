@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use crate::Ctx;
 use crate::error::{AppError, AppResult};
 use crate::{
-    accounts, attachments, automation, calendar, compose, connections, contacts, files, folders,
-    invitations, mail, mailto, message_tools, message_window, opened, organize, out_of_office,
-    outbox, pst, read_receipts, reminders, rules, security, settings, signatures, tasks, updates,
+    accounts, assistant, attachments, automation, calendar, compose, connections, contacts, files,
+    folders, invitations, mail, mailto, message_tools, message_window, opened, organize,
+    out_of_office, outbox, pst, read_receipts, reminders, rules, security, settings, signatures,
+    tasks, updates,
 };
 
 /// One command.
@@ -324,6 +325,20 @@ commands! {
     "open_attachment", app_write, "Open an attachment in the app the device uses for its type.", (messageId: String, index: usize) => reply(Box::pin(attachments::open_attachment(ctx, messageId, index)).await);
     "save_attachment", app_write, "Ask where to save an attachment and write it there.", (messageId: String, index: usize) => reply(Box::pin(attachments::save_attachment(ctx, messageId, index)).await);
     "pick_attachments", app_write, "Show the open-file dialog; only files picked here may be attached.", () => reply(Box::pin(attachments::pick_attachments(ctx)).await);
+    "read_attachment", read, "Read an attachment (index from get_message's attachments): the text of a PDF, Word, Excel, PowerPoint, OpenDocument, text or web-page file or attached email, a page at a time (offset, maxChars; nextOffset says where more starts), or a photo to look at. Nothing is saved.", (messageId: String, index: usize, offset: Option<usize>, maxChars: Option<usize>) => reply(Box::pin(attachments::read_attachment(ctx, messageId, index, offset, maxChars)).await);
+    "download_attachment", read, "Keep a copy of an attachment in Mocky Mail's cache folder (emptied when the app starts) and give its path, to open with other tools. Programs and scripts are refused.", (messageId: String, index: usize) => reply(Box::pin(attachments::download_attachment(ctx, messageId, index)).await);
+    "save_attachment_to", write, "Save an attachment to a folder or file path on this computer (full path). Never over an existing file unless overwrite is true; never programs or scripts, hidden or system folders.", (messageId: String, index: usize, path: String, overwrite: Option<bool>) => reply(Box::pin(attachments::save_attachment_to(ctx, messageId, index, path, overwrite)).await);
+    "attach_file", write, "A file on this computer, by full path (PDF, photo, document, up to 100 MB), ready to add to a Draft's attachments for send_message or save_draft. send_email, create_draft, update_draft, reply_to_message and forward_message take attachmentPaths directly.", (path: String) => reply(Box::pin(attachments::attach_file(ctx, path)).await);
+    "search_messages", read, "Search mail in every account (or one), newest first, Trash and Junk left out: words and from:, to:, subject:, has:attachment, is:unread, before:, after: (YYYY-MM-DD). threads true gives one row per conversation.", (query: String, accountId: Option<String>, limit: Option<u32>, offset: Option<u32>, threads: Option<bool>) => reply(assistant::search_messages(ctx, query, accountId, limit, offset, threads));
+    "list_drafts", read, "The saved drafts, newest first, in every account or one.", (accountId: Option<String>, limit: Option<u32>, offset: Option<u32>) => reply(assistant::list_drafts(ctx, accountId, limit, offset));
+    "get_draft", read, "A saved draft (by message id, or the draftMessageId a save gave) as a Draft to read or change.", (id: String) => reply(Box::pin(assistant::get_draft(ctx, id)).await);
+    "create_draft", write, "Save a new message in Drafts without sending it: from (an account's address or id; may be left out with one account), to, cc, bcc (comma-separated), subject, body (plain text) or html, attachmentPaths (full paths of files to attach), signature (default true: the account's signature).", (from: Option<String>, to: Option<String>, cc: Option<String>, bcc: Option<String>, subject: Option<String>, body: Option<String>, html: Option<String>, attachmentPaths: Option<Vec<String>>, signature: Option<bool>) => reply(Box::pin(assistant::create_draft(ctx, from, to, cc, bcc, subject, body, html, attachmentPaths, signature)).await);
+    "update_draft", write, "Change a saved draft (by message id or draftMessageId): fields left out stay; body or html replaces the whole text; attachmentPaths adds files; removeAttachments takes off attachments by name. Gives the new draftMessageId. If the user has this draft open in Mocky Mail, tell them: their open copy doesn't change.", (id: String, to: Option<String>, cc: Option<String>, bcc: Option<String>, subject: Option<String>, body: Option<String>, html: Option<String>, attachmentPaths: Option<Vec<String>>, removeAttachments: Option<Vec<String>>) => reply(Box::pin(assistant::update_draft(ctx, id, to, cc, bcc, subject, body, html, attachmentPaths, removeAttachments)).await);
+    "delete_draft", write, "Move a saved draft to Trash.", (id: String) => reply(Box::pin(assistant::delete_draft(ctx, id)).await);
+    "send_draft", write, "Send a saved draft as it is. It waits in the Outbox, where the user can still undo it, then sends.", (id: String) => reply(Box::pin(assistant::send_draft(ctx, id)).await);
+    "send_email", write, "Write and send a new message in one step: from, to, cc, bcc, subject, body or html, attachmentPaths (full paths of files to attach), signature (default true). It waits in the Outbox, where the user can still undo it, then sends.", (from: Option<String>, to: String, cc: Option<String>, bcc: Option<String>, subject: String, body: String, html: Option<String>, attachmentPaths: Option<Vec<String>>, signature: Option<bool>) => reply(Box::pin(assistant::send_email(ctx, from, to, cc, bcc, subject, body, html, attachmentPaths, signature)).await);
+    "reply_to_message", write, "Reply to a message (replyAll for everyone on it), in its conversation, with the original quoted below (quote, default true) and the reply signature. Saved as a draft unless send is true (then it waits in the Outbox, where the user can undo it). attachmentPaths adds files; includeAttachments sends the original's back.", (id: String, body: String, html: Option<String>, replyAll: Option<bool>, attachmentPaths: Option<Vec<String>>, includeAttachments: Option<bool>, quote: Option<bool>, signature: Option<bool>, send: Option<bool>) => reply(Box::pin(assistant::reply_to_message(ctx, id, body, html, replyAll, attachmentPaths, includeAttachments, quote, signature, send)).await);
+    "forward_message", write, "Forward a message to someone, with its attachments (includeAttachments, default true) and the original below, plus an optional note (body or html) and more files (attachmentPaths). Saved as a draft unless send is true (then it waits in the Outbox, where the user can undo it).", (id: String, to: String, cc: Option<String>, bcc: Option<String>, body: Option<String>, html: Option<String>, attachmentPaths: Option<Vec<String>>, includeAttachments: Option<bool>, signature: Option<bool>, send: Option<bool>) => reply(Box::pin(assistant::forward_message(ctx, id, to, cc, bcc, body, html, attachmentPaths, includeAttachments, signature, send)).await);
     "get_automation_info", read, "How scripts and AI tools reach the app (the automation channel, its secret, the command line).", () => reply(automation::get_automation_info(ctx));
     "reset_automation_token", app_write, "Make a new secret for the command line and MCP server; the old one stops working.", () => reply(automation::reset_automation_token(ctx));
     "list_calendars", read, "Every account's calendars.", () => reply(calendar::list_calendars(ctx));
@@ -522,6 +537,34 @@ mod tests {
         assert_eq!(writes("get_message"), Some(false));
         assert_eq!(writes("send_message"), Some(true));
         assert_eq!(writes("delete_forever"), Some(true));
+        // Reading an attachment is allowed in Read only; writing a file
+        // where a program says, attaching one, and anything that saves or
+        // sends mail need Full access.
+        for read in [
+            "read_attachment",
+            "download_attachment",
+            "search_messages",
+            "list_drafts",
+            "get_draft",
+        ] {
+            assert_eq!(writes(read), Some(false), "{read}");
+            assert!(crate::automation::Mode::Read.allows(command(read).unwrap()));
+        }
+        for write in [
+            "save_attachment_to",
+            "attach_file",
+            "create_draft",
+            "update_draft",
+            "delete_draft",
+            "send_draft",
+            "send_email",
+            "reply_to_message",
+            "forward_message",
+        ] {
+            assert_eq!(writes(write), Some(true), "{write}");
+            assert!(!crate::automation::Mode::Read.allows(command(write).unwrap()));
+            assert!(crate::automation::Mode::Full.allows(command(write).unwrap()));
+        }
     }
 
     fn context() -> Ctx {

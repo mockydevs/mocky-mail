@@ -20,6 +20,9 @@ pub struct Ctx {
     /// The program the app runs in.
     pub host: Arc<dyn Host>,
     runtime: Handle,
+    /// The command came over the automation channel (the command line or
+    /// the MCP server), not from the app's own window.
+    automation: bool,
 }
 
 impl Ctx {
@@ -31,7 +34,24 @@ impl Ctx {
             state,
             host,
             runtime,
+            automation: false,
         }
+    }
+
+    /// This context, for a command a program sent over the automation
+    /// channel: sending then always leaves time to undo it.
+    #[must_use]
+    pub fn for_automation(&self) -> Self {
+        Self {
+            automation: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the command came over the automation channel.
+    #[must_use]
+    pub const fn from_automation(&self) -> bool {
+        self.automation
     }
 
     /// Push an event to the interface.

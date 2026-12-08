@@ -157,9 +157,16 @@ pub fn message(value: &Value) -> String {
         .cloned()
         .unwrap_or_default();
     if !attachments.is_empty() {
-        let names: Vec<&str> = attachments
+        // Numbered as `mocky-mail attachment <id> <n>` takes them.
+        let names: Vec<String> = attachments
             .iter()
-            .map(|a| a.get("fileName").and_then(Value::as_str).unwrap_or("?"))
+            .map(|a| {
+                let name = a.get("fileName").and_then(Value::as_str).unwrap_or("?");
+                match a.get("index").and_then(Value::as_u64) {
+                    Some(index) => format!("[{index}] {name}"),
+                    None => name.to_owned(),
+                }
+            })
             .collect();
         let _ = writeln!(out, "Attached: {}", names.join(", "));
     }
@@ -171,6 +178,41 @@ pub fn message(value: &Value) -> String {
         .unwrap_or_else(|| text(value, "preview"));
     out.push_str(body.trim_end());
     out
+}
+
+/// `attachment`: an attachment's text (or why there is none).
+#[must_use]
+pub fn attachment(value: &Value) -> String {
+    let mut out = String::new();
+    if let Some(body) = value.get("text").and_then(Value::as_str) {
+        out.push_str(body.trim_end());
+        if let Some(next) = value.get("nextOffset").and_then(Value::as_u64) {
+            let _ = write!(
+                out,
+                "\n\n[Only the start is shown; {} characters in all, more from {next}. Use --json with call read_attachment for the rest.]",
+                value.get("totalChars").and_then(Value::as_u64).unwrap_or(0)
+            );
+        }
+    } else if value.get("image").is_some_and(Value::is_object) {
+        let _ = write!(
+            out,
+            "{} is a photo. Save it with --save to look at it.",
+            text(value, "fileName")
+        );
+    }
+    if let Some(note) = value.get("note").and_then(Value::as_str) {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(note);
+    }
+    out
+}
+
+/// `attachment --save`: where it went.
+#[must_use]
+pub fn saved(value: &Value) -> String {
+    format!("Saved to {}", text(value, "path"))
 }
 
 /// `commands`.
@@ -244,12 +286,12 @@ mod tests {
         let detail = json!({
             "subject": "Invoice", "from": { "name": null, "address": "ann@example.com" },
             "to": [{ "name": "Don", "address": "don@mocky.co.ke" }], "cc": [],
-            "text": "Please pay.\n", "attachments": [{ "fileName": "invoice.pdf" }]
+            "text": "Please pay.\n", "attachments": [{ "index": 0, "fileName": "invoice.pdf" }]
         });
         let shown = message(&detail);
         assert!(shown.contains("From:    ann@example.com"));
         assert!(shown.contains("To:      Don <don@mocky.co.ke>"));
-        assert!(shown.contains("Attached: invoice.pdf"));
+        assert!(shown.contains("Attached: [0] invoice.pdf"));
         assert!(shown.ends_with("Please pay."));
     }
 }

@@ -36,8 +36,11 @@ Commands:
   search <query> [--limit N]   Search every account.
   read <message-id>            Show a message.
   send --from ACCOUNT --to ADDRESSES --subject TEXT --body TEXT
-       [--cc ADDRESSES] [--bcc ADDRESSES] [--html FILE]
+       [--cc ADDRESSES] [--bcc ADDRESSES] [--html FILE] [--attach FILE]...
                                Send a message (goes through the Outbox, Undo Send applies).
+  attachment <message-id> <n> [--save PATH]
+                               Print the text of a message's attachment n (0 for the
+                               first: PDF, Word, Excel, PowerPoint, text), or save it.
   commands                     List every command the app allows in its current mode.
   call <name> [json-args]      Run any command with JSON arguments, e.g.
                                mocky-mail call get_message '{\"id\":\"...\",\"allowRemote\":false}'
@@ -190,8 +193,24 @@ pub async fn execute<C: Channel>(
             subject,
             body,
             html,
+            attach,
         } => {
             let account = account_id(channel, &from).await?;
+            // The app reads the files: give it full paths, as here.
+            let mut attachments = Vec::with_capacity(attach.len());
+            for path in attach {
+                let full = std::path::absolute(&path).map_err(|error| {
+                    CallError::new(
+                        "invalid",
+                        format!("Couldn't find {}: {error}", path.display()),
+                    )
+                })?;
+                attachments.push(
+                    channel
+                        .call("attach_file", json!({ "path": full.display().to_string() }))
+                        .await?,
+                );
+            }
             let body_html = match html {
                 Some(path) => Some(std::fs::read_to_string(&path).map_err(|error| {
                     CallError::new(
@@ -211,13 +230,37 @@ pub async fn execute<C: Channel>(
                 "bodyHtml": body_html,
                 "inReplyTo": null,
                 "references": [],
-                "attachments": [],
+                "attachments": attachments,
                 "replyToMessageId": null,
             });
             let queued = channel
                 .call("send_message", json!({ "draft": draft }))
                 .await?;
             Ok(print(&queued, |_| "Queued in the Outbox.".to_owned()))
+        }
+        Command::Attachment { id, index, save } => {
+            if let Some(path) = save {
+                let full = std::path::absolute(&path).map_err(|error| {
+                    CallError::new(
+                        "invalid",
+                        format!("Couldn't find {}: {error}", path.display()),
+                    )
+                })?;
+                let saved = channel
+                    .call(
+                        "save_attachment_to",
+                        json!({ "messageId": id, "index": index, "path": full.display().to_string() }),
+                    )
+                    .await?;
+                return Ok(print(&saved, output::saved));
+            }
+            let content = channel
+                .call(
+                    "read_attachment",
+                    json!({ "messageId": id, "index": index }),
+                )
+                .await?;
+            Ok(print(&content, output::attachment))
         }
     }
 }
@@ -262,6 +305,7 @@ pub fn list_query(
 mod tests {
     use super::*;
     use crate::channel::tests::Fake;
+    use std::path::PathBuf;
 
     #[tokio::test]
     async fn friendly_commands_call_the_app() {
@@ -311,16 +355,56 @@ mod tests {
                 subject: "Hi".into(),
                 body: "Hello".into(),
                 html: None,
+                attach: vec![PathBuf::from("quote.pdf")],
             },
         )
         .await
         .unwrap();
+        // The file goes to the app by its full path.
+        let attach = fake.calls.iter().find(|c| c.0 == "attach_file").unwrap();
+        let path = PathBuf::from(attach.1["path"].as_str().unwrap());
+        assert!(path.is_absolute() && path.ends_with("quote.pdf"));
         let (name, args) = fake.calls.last().cloned().unwrap();
         assert_eq!(name, "send_message");
         assert_eq!(args["draft"]["accountId"], "a1");
         assert_eq!(args["draft"]["to"], "ann@example.com");
         assert_eq!(args["draft"]["bodyText"], "Hello");
         assert_eq!(args["draft"]["references"], json!([]));
+        assert_eq!(args["draft"]["attachments"][0]["fileName"], "quote.pdf");
+    }
+
+    #[tokio::test]
+    async fn attachments_are_printed_or_saved() {
+        let mut fake = Fake::new();
+        let options = Options::default();
+        let shown = execute(
+            &mut fake,
+            &options,
+            Command::Attachment {
+                id: "m1".into(),
+                index: 0,
+                save: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(shown.starts_with("Total KES 120,000"), "{shown}");
+        assert!(shown.contains("more from 17"));
+        let saved = execute(
+            &mut fake,
+            &options,
+            Command::Attachment {
+                id: "m1".into(),
+                index: 0,
+                save: Some(PathBuf::from("downloads")),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(saved.starts_with("Saved to "), "{saved}");
+        let (name, args) = fake.calls.last().cloned().unwrap();
+        assert_eq!(name, "save_attachment_to");
+        assert!(PathBuf::from(args["path"].as_str().unwrap()).is_absolute());
     }
 
     #[test]
