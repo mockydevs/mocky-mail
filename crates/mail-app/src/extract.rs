@@ -152,7 +152,7 @@ pub fn format_of(file_name: &str, mime_type: &str, bytes: &[u8]) -> Option<Forma
     if is_image(bytes) {
         return Some(Format::Image);
     }
-    if ext == "eml" || mime == "message/rfc822" {
+    if ext == "eml" || mime == "message/rfc822" || mime == "message/global" {
         return looks_like_text(bytes).then_some(Format::Email);
     }
     if matches!(ext.as_str(), "html" | "htm" | "xhtml") || mime == "text/html" {
@@ -180,10 +180,20 @@ pub fn format_of(file_name: &str, mime_type: &str, bytes: &[u8]) -> Option<Forma
             | "rtf"
             | "sql"
     );
+    // Bounce, read-receipt and abuse reports are plain "field: value" text.
     let text_mime = mime.starts_with("text/")
         || matches!(
             mime.as_str(),
-            "application/json" | "application/xml" | "application/csv" | "application/rtf"
+            "application/json"
+                | "application/xml"
+                | "application/csv"
+                | "application/rtf"
+                | "message/delivery-status"
+                | "message/global-delivery-status"
+                | "message/disposition-notification"
+                | "message/global-disposition-notification"
+                | "message/feedback-report"
+                | "message/global-headers"
         );
     // A PDF with another name is still a PDF.
     if !text_ext && !text_mime && is_pdf(bytes) {
@@ -792,6 +802,40 @@ pub(crate) mod tests {
             format_of("report", "application/octet-stream", b"%PDF-1.4"),
             Some(Format::Pdf)
         );
+    }
+
+    #[test]
+    fn bounce_and_receipt_reports_read_as_text() {
+        let status = b"Reporting-MTA: dns; a.example\r\n\r\nFinal-Recipient: rfc822; x@y.example\r\nAction: failed\r\nStatus: 5.1.1\r\n";
+        // Mail servers often give the part no file name at all.
+        assert_eq!(
+            format_of("attachment", "message/delivery-status", status),
+            Some(Format::Text)
+        );
+        assert_eq!(
+            format_of("", "Message/Global-Delivery-Status; charset=utf-8", status),
+            Some(Format::Text)
+        );
+        assert_eq!(
+            format_of(
+                "",
+                "message/disposition-notification",
+                b"Disposition: manual-action/MDN-sent-manually; displayed\r\n"
+            ),
+            Some(Format::Text)
+        );
+        assert_eq!(
+            format_of("", "message/feedback-report", b"Feedback-Type: abuse\r\n"),
+            Some(Format::Text)
+        );
+        assert_eq!(
+            format_of("", "message/global", b"Subject: Hi\r\n\r\nBody"),
+            Some(Format::Email)
+        );
+        let text = text_of(Format::Text, status).unwrap();
+        assert!(text.contains("Status: 5.1.1"), "{text}");
+        // Still checked against the bytes.
+        assert_eq!(format_of("", "message/delivery-status", b"a\0b"), None);
     }
 
     #[test]
