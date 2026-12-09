@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::Ctx;
 use crate::error::{AppError, AppResult};
 use crate::{
-    accounts, assistant, attachments, automation, calendar, compose, connections, contacts, files,
-    folders, invitations, mail, mailto, message_tools, message_window, opened, organize,
+    accounts, ai, assistant, attachments, automation, calendar, compose, connections, contacts,
+    files, folders, invitations, mail, mailto, message_tools, message_window, opened, organize,
     out_of_office, outbox, pst, read_receipts, reminders, rules, saved_replies, security, settings,
     signatures, tasks, updates,
 };
@@ -452,6 +452,12 @@ commands! {
     "render_saved_reply", read, "A saved reply with its placeholders filled in, ready to put in a message (for example as the body of reply_to_message): for a reply to messageId (to its sender, from its account), or to to (an address, or Name <address>) from accountId. Returns subject (or null), html and text.", (id: String, accountId: Option<String>, to: Option<String>, messageId: Option<String>) => reply(saved_replies::render_saved_reply(ctx, id, accountId, to, messageId));
     "save_saved_reply", write, "Create a saved reply (id left out) or change one: name (unique), html (the words; cleaned like incoming mail), subject (optional, used when a message has none). Placeholders: {first_name}, {last_name}, {name}, {email} of the person written to; {my_name}, {my_first_name}, {my_email} of the account; {date}, {day}. {first_name|there} gives words to use when the name isn't known.", (id: Option<String>, name: String, html: String, subject: Option<String>) => reply(saved_replies::save_saved_reply(ctx, id, name, html, subject));
     "delete_saved_reply", write, "Delete a saved reply.", (id: String) => reply(saved_replies::delete_saved_reply(ctx, id));
+    "get_ai_settings", app_read, "Whether in-app AI is on, its model and whether a key is stored (never the key).", () => reply(ai::get_ai_settings(ctx));
+    "save_ai_settings", app_write, "Turn in-app AI on or off, pick its model, and store (or, with an empty apiKey, remove) the user's Anthropic API key.", (enabled: bool, model: Option<String>, apiKey: Option<String>) => reply(ai::save_ai_settings(ctx, enabled, model, apiKey));
+    "test_ai_key", app_read, "Check an Anthropic API key (the one given, or the stored one) and a model with Anthropic, without spending anything.", (apiKey: Option<String>, model: Option<String>) => reply(Box::pin(ai::test_ai_key(ctx, apiKey, model)).await);
+    "ai_summarize", app_read, "A short summary of a message's conversation and what it asks of the reader, written by the user's chosen AI model.", (messageId: String) => reply(Box::pin(ai::ai_summarize(ctx, messageId)).await);
+    "ai_translate", app_read, "A message's text translated into English (en) or Swahili (sw) by the user's chosen AI model.", (messageId: String, language: String) => reply(Box::pin(ai::ai_translate(ctx, messageId, language)).await);
+    "ai_draft_reply", app_read, "A draft in the user's voice: a reply to messageId, or a new message from accountId, following the user's instructions.", (messageId: Option<String>, accountId: Option<String>, instructions: Option<String>) => reply(Box::pin(ai::ai_draft_reply(ctx, messageId, accountId, instructions)).await);
     "set_signature_defaults", write, "Choose the signatures new messages and replies start with.", (accountId: String, defaultNew: Option<String>, defaultReply: Option<String>) => reply(signatures::set_signature_defaults(ctx, accountId, defaultNew, defaultReply));
     "set_signature_image", app_write, "Pick a picture for a signature.", (accountId: String, id: String) => reply(Box::pin(signatures::set_signature_image(ctx, accountId, id)).await);
     "set_signature_image_width", write, "Set how wide a signature's picture shows.", (accountId: String, id: String, width: u32) => reply(signatures::set_signature_image_width(ctx, accountId, id, width));
@@ -680,6 +686,9 @@ mod tests {
             "reset_automation_token",
             "install_update",
             "open_message_window",
+            "save_ai_settings",
+            "ai_summarize",
+            "ai_draft_reply",
         ] {
             assert_eq!(remote(local), Some(false), "{local}");
         }

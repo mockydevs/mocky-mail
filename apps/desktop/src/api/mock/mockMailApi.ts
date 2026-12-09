@@ -2,7 +2,11 @@ import { appError, MailError, toAppError } from '../errors';
 import { addressOf, isPlausibleAddress, parseRecipients, splitRecipients } from '../../features/compose/recipients';
 import { MAX_SEND_LATER_SECS, SEND_LATER_GRACE_SECS } from '../../features/compose/sendLater';
 import { fillPlaceholders, MOCK_SAVED_REPLIES, splitName } from './mockSavedReplies';
+
 import type {
+  AiModel,
+  AiSettings,
+  AiText,
   Account,
   AddressBookStatus,
   AutomationInfo,
@@ -71,6 +75,13 @@ export type MockMessage = MessageDetail & { remoteHtml?: string };
 
 type Method = Exclude<keyof MailApi, 'on'>;
 
+/** The models offered, as the engine lists them. */
+export const MOCK_AI_MODELS: AiModel[] = [
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', detail: 'The most capable; the best drafts.' },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', detail: 'Fast and capable; costs about half as much.' },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', detail: 'The fastest and cheapest; fine for summaries and translations.' },
+];
+
 export interface MockOptions {
   accounts?: Account[];
   messages?: MockMessage[];
@@ -86,6 +97,8 @@ export interface MockOptions {
   signatures?: Record<string, Signature>;
   /** Full signature sets by account id; wins over `signatures`. */
   signatureSets?: Record<string, SignatureSet>;
+  /** In-app AI: on (with a sample key unless `key` is given), its model and key. Default: off. */
+  ai?: { enabled?: boolean; model?: string; key?: string | null };
   /** Saved replies; default: two samples. */
   savedReplies?: SavedReply[];
   /** Saved contacts. */
@@ -149,6 +162,15 @@ export interface MockOptions {
 export const MOCK_ADMIN_CONSENT_URL =
   'https://login.microsoftonline.com/organizations/adminconsent?client_id=00000000-0000-0000-0000-000000000000';
 
+/** One request to in-app AI, as the mock received it. */
+export interface MockAiCall {
+  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply';
+  messageId: string | null;
+  accountId?: string;
+  language?: string;
+  instructions?: string | null;
+}
+
 export interface MockMailApi extends MailApi {
   /** Fire a backend event, as the Rust side would. */
   emit<E extends MailEventName>(event: E, payload: MailEvents[E]): void;
@@ -166,6 +188,8 @@ export interface MockMailApi extends MailApi {
   readonly openedComposeWindows: string[];
   /** Read receipts answered with answerReadReceipt, for assertions. */
   readonly answeredReceipts: { messageId: string; send: boolean }[];
+  /** What the AI buttons were asked, for assertions. */
+  readonly aiCalls: MockAiCall[];
   /** Make takeMailto return this link once, as if the app were opened with it. */
   launchWith(url: string): void;
   /** A new message arrives, as a sync would bring it in. */
@@ -359,6 +383,51 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
   /** Drafts waiting for their compose window to take them, by key. */
   const composeDrafts = new Map<string, Draft>();
   let savedReplies = clone(options.savedReplies ?? MOCK_SAVED_REPLIES);
+  const ai = {
+    enabled: options.ai?.enabled ?? false,
+    model: options.ai?.model ?? 'claude-opus-5-5',
+    key: options.ai?.key ?? (options.ai?.enabled ? 'sk-ant-mock-key-0123456789' : null),
+  };
+  const aiCalls: MockAiCall[] = [];
+  const aiSettings = (): AiSettings => ({
+    enabled: ai.enabled && ai.key !== null,
+    model: ai.model,
+    hasKey: ai.key !== null,
+    models: clone(MOCK_AI_MODELS),
+  });
+  const checkAiKey = (key: string) => {
+    if (!key.startsWith('sk-ant-') || key.length < 20 || key.length > 400 || !/^[\x21-\x7e]+$/.test(key)) {
+      throw appError(
+        'invalid',
+        'That isn’t an Anthropic API key. Keys start with sk-ant- and are made in the Claude Console, under API keys.',
+      );
+    }
+  };
+  const aiOn = () => {
+    if (!ai.enabled || ai.key === null) {
+      throw appError('config', 'Turn on AI and add your Anthropic API key in Settings › AI first.');
+    }
+    if (settings.workOffline) throw appError('connect', 'You’re working offline. Turn off Work Offline to use AI.');
+  };
+  const aiMessage = (id: string) => {
+    aiOn();
+    const message = stored(id);
+    if (message.encrypted) {
+      throw appError('invalid', 'This conversation is encrypted. Mocky Mail doesn’t send encrypted mail to an AI service.');
+    }
+    return message;
+  };
+  const aiAnswer = (text: string): AiText => ({
+    text,
+    html: text
+      .split(/\n\n+/)
+      .filter((p) => p.trim() !== '')
+      .map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>`)
+      .join(''),
+    model: ai.model,
+    truncated: false,
+    leftOut: 0,
+  });
   const sortReplies = (list: SavedReply[]) =>
     [...list].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id));
   const signatures = new Map<string, SignatureSet>(
@@ -853,6 +922,7 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
     openedWindows,
     openedComposeWindows,
     answeredReceipts,
+    aiCalls,
     exportedKeys,
     cancellations,
     launchWith: (url) => {
@@ -2557,6 +2627,71 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
           html: fillPlaceholders(reply.html, values, true),
           text: fillPlaceholders(reply.text, values, false),
         };
+      }),
+
+    getAiSettings: () => run('getAiSettings', aiSettings),
+
+    saveAiSettings: (enabled, model, apiKey) =>
+      run('saveAiSettings', () => {
+        if (model !== null && !MOCK_AI_MODELS.some((m) => m.id === model)) {
+          throw appError('invalid', `There is no model called ${model}.`);
+        }
+        const key = apiKey === null ? undefined : apiKey.trim();
+        if (key !== undefined && key !== '') checkAiKey(key);
+        const willHaveKey = key === undefined ? ai.key !== null : key !== '';
+        if (enabled && !willHaveKey) throw appError('invalid', 'Add your Anthropic API key to turn on AI.');
+        if (key !== undefined) ai.key = key === '' ? null : key;
+        if (model !== null) ai.model = model;
+        ai.enabled = enabled;
+        return aiSettings();
+      }),
+
+    testAiKey: (apiKey, model) =>
+      run('testAiKey', () => {
+        const typed = apiKey?.trim() ?? '';
+        const key = typed === '' ? ai.key : typed;
+        if (key === null) throw appError('invalid', 'Add your Anthropic API key first.');
+        checkAiKey(key);
+        const chosen = MOCK_AI_MODELS.find((m) => m.id === (model ?? ai.model));
+        if (!chosen) throw appError('invalid', `There is no model called ${model ?? ''}.`);
+        if (key.includes('bad')) throw appError('auth', 'Anthropic didn’t accept your API key. Check it in Settings › AI.');
+        return { model: chosen.name };
+      }),
+
+    aiSummarize: (messageId) =>
+      run('aiSummarize', () => {
+        const message = aiMessage(messageId);
+        aiCalls.push({ method: 'aiSummarize', messageId });
+        const who = message.from?.name ?? message.from?.address ?? 'Someone';
+        return aiAnswer(`${who} wrote about “${message.subject}”.\n\nFor you:\n- Reply to ${who}.`);
+      }),
+
+    aiTranslate: (messageId, language) =>
+      run('aiTranslate', () => {
+        // The interface could send anything; check as the engine does.
+        const code: string = language;
+        if (code !== 'en' && code !== 'sw') {
+          throw appError('invalid', 'Mocky Mail translates into English (en) or Swahili (sw).');
+        }
+        const message = aiMessage(messageId);
+        aiCalls.push({ method: 'aiTranslate', messageId, language });
+        return aiAnswer(`${language === 'sw' ? 'Kiswahili' : 'English'}: ${message.text ?? message.preview}`);
+      }),
+
+    aiDraftReply: (target) =>
+      run('aiDraftReply', () => {
+        const instructions = target.instructions?.trim() ?? '';
+        if (instructions.length > 2000) throw appError('invalid', 'Keep the instructions under 2000 characters.');
+        const messageId = target.messageId?.trim() ? target.messageId : null;
+        if (messageId === null && instructions === '') throw appError('invalid', 'Say what the message should say first.');
+        aiOn();
+        const message = messageId === null ? null : aiMessage(messageId);
+        const accountId = target.accountId ?? message?.accountId ?? accounts[0]?.id;
+        if (accountId === undefined) throw appError('invalid', 'Add an account first.');
+        const me = account(accountId);
+        aiCalls.push({ method: 'aiDraftReply', messageId, accountId, instructions: instructions || null });
+        const greeting = message ? `Hi ${splitName(message.from?.name ?? '')[0] || 'there'},` : 'Hi,';
+        return aiAnswer(`${greeting}\n\n${instructions || 'Thanks for your message.'}\n\n${splitName(me.displayName)[0] || me.email}`);
       }),
 
     saveSignature: (accountId, id, name, html) =>

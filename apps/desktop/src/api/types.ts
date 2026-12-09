@@ -744,6 +744,49 @@ export interface SavedReplyTarget {
   messageId?: string | null;
 }
 
+/** A model in-app AI may use. */
+export interface AiModel {
+  /** Sent to Anthropic, e.g. claude-opus-5-5. */
+  id: string;
+  name: string;
+  /** One line on when to pick it. */
+  detail: string;
+}
+
+/** In-app AI (Settings › AI). Never holds the key itself. */
+export interface AiSettings {
+  /** On, with a key stored. */
+  enabled: boolean;
+  /** One of `models`. */
+  model: string;
+  hasKey: boolean;
+  models: AiModel[];
+}
+
+/** What an AI button gives back. Show `text` as text, never as HTML. */
+export interface AiText {
+  text: string;
+  /** The same as simple, escaped HTML (paragraphs), for drafts. */
+  html: string;
+  /** The model that wrote it. */
+  model: string;
+  /** It stopped at the length limit. */
+  truncated: boolean;
+  /** Earlier messages of a long conversation that weren't sent. */
+  leftOut: number;
+}
+
+/** Languages AI translates into. */
+export type AiLanguage = 'en' | 'sw';
+
+/** A draft to write: a reply to `messageId`, or a new message from `accountId`. */
+export interface AiDraftTarget {
+  messageId?: string | null;
+  accountId?: string | null;
+  /** What it should say; needed for a new message. */
+  instructions?: string | null;
+}
+
 /** An account's signatures, and which ones new messages and replies start with. */
 export interface SignatureSet {
   items: NamedSignature[];
@@ -1188,6 +1231,18 @@ export interface MailApi {
   deleteSavedReply(id: string): Promise<SavedReply[]>;
   /** A saved reply with its placeholders filled in for `target`. */
   renderSavedReply(id: string, target: SavedReplyTarget): Promise<RenderedReply>;
+  /** In-app AI: on or off, the model, whether a key is stored. */
+  getAiSettings(): Promise<AiSettings>;
+  /** Turn AI on or off, pick the model, and store a new key ('' removes it; null keeps it). */
+  saveAiSettings(enabled: boolean, model: string | null, apiKey: string | null): Promise<AiSettings>;
+  /** Check a key (the one typed, or the stored one) and model with Anthropic; the model's name. */
+  testAiKey(apiKey: string | null, model: string | null): Promise<{ model: string }>;
+  /** A short summary of a message's conversation and what it asks of the reader. */
+  aiSummarize(messageId: string): Promise<AiText>;
+  /** A message's text in English or Swahili. */
+  aiTranslate(messageId: string, language: AiLanguage): Promise<AiText>;
+  /** A draft in the user's own voice. */
+  aiDraftReply(target: AiDraftTarget): Promise<AiText>;
   setSignatureDefaults(accountId: string, defaultNew: string | null, defaultReply: string | null): Promise<SignatureSet>;
   /** Choose a picture (PNG, JPG or GIF, up to 1 MB) for a signature; null if cancelled. */
   setSignatureImage(accountId: string, id: string): Promise<SignatureSet | null>;

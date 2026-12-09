@@ -254,6 +254,30 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "the automation channel is for programs on the user's own computer",
     ),
     (
+        "get_ai_settings",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
+        "save_ai_settings",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
+        "test_ai_key",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
+        "ai_summarize",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
+        "ai_translate",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
+        "ai_draft_reply",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
         "check_for_update",
         "the server's operator updates it, not each user",
     ),

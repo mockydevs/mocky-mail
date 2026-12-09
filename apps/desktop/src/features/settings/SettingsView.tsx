@@ -14,6 +14,7 @@ import { reminderText } from '../calendar/calendarTime';
 import { OutOfOffice } from './OutOfOffice';
 import { playChime } from '../notifications/chime';
 import { accountErrorCopy } from '../accounts/providers';
+import { AiSection } from './AiSection';
 import { SavedReplies } from './SavedReplies';
 import { SignatureEditor } from './SignatureEditor';
 import { SecuritySection } from '../security/SecuritySection';
@@ -66,6 +67,7 @@ export const SETTINGS_SECTIONS = [
   ['checking', 'Checking for mail'],
   ['sending', 'Sending'],
   ['saved-replies', 'Saved replies'],
+  ['ai', 'AI'],
   ['notifications', 'Notifications'],
   ['security', 'Security'],
   ['replies', 'Automatic replies'],
@@ -360,6 +362,8 @@ export function SettingsView({
           </fieldset>
 
           <SavedReplies />
+
+          {!isWeb() && <AiSection />}
 
           <fieldset className="settings__group" data-section="notifications">
             <legend className="settings__legend">Notifications</legend>
