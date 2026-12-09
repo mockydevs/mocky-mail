@@ -58,7 +58,7 @@ body {
   font: 16px/1.6 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 a { color: var(--primary); }
-.wrap { max-width: 1360px; margin: 0 auto; padding: 0 clamp(16px, 3vw, 40px); }
+.wrap { max-width: 1840px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 72px); }
 
 /* Top bar */
 .top {
@@ -115,7 +115,7 @@ a { color: var(--primary); }
 .hero p.lead { margin: 18px auto 0; max-width: 640px; color: var(--muted); font-size: clamp(17px, 2.2vw, 20px); }
 .hero .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 30px; }
 .hero .note { margin-top: 14px; color: var(--muted); font-size: 14px; }
-.shot { margin: 48px auto 0; max-width: 1280px; }
+.shot { margin: 48px auto 0; max-width: 1560px; }
 .shot img {
   display: block;
   width: 100%;
@@ -132,6 +132,7 @@ h2 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 36px); letter-spacing: -0.02e
 .section-lead { margin: 0 0 36px; color: var(--muted); max-width: 760px; font-size: 17px; }
 .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 @media (min-width: 1240px) { .features { grid-template-columns: repeat(4, 1fr); gap: 20px; } }
+@media (min-width: 2200px) { .features { grid-template-columns: repeat(6, 1fr); } }
 @media (max-width: 900px) { .features { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 600px) { .features { grid-template-columns: 1fr; } }
 .feature { padding: 24px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); }
@@ -155,6 +156,11 @@ h2 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 36px); letter-spacing: -0.02e
 .dl p { margin: 0; color: var(--muted); font-size: 15px; }
 .dl__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: auto; padding-top: 6px; }
 .dl__foot .btn { min-width: 200px; white-space: nowrap; }
+/* Line up the description and buttons across a row of cards. */
+@supports (grid-template-rows: subgrid) {
+  .dl { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; }
+  .dl__foot { margin-top: 0; align-self: start; }
+}
 .dl--soon .dl__icon { background: var(--code-bg); color: var(--muted); }
 .tag { margin-left: auto; padding: 3px 10px; border-radius: 999px; background: var(--soft); color: var(--soft-text); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .meta { color: var(--muted); font-size: 13px; }
@@ -184,7 +190,8 @@ pre { margin: 8px 0; padding: 12px 14px; overflow-x: auto; border: 1px solid var
 @media (max-width: 560px) { .sums { grid-template-columns: minmax(0, 1fr); gap: 4px; } .sums dd { margin-bottom: 10px; } .dl, .install__card { padding: 22px; } .check { padding: 0 22px; } }
 
 /* FAQ */
-.faq { display: grid; gap: 12px; max-width: 960px; }
+.faq { display: grid; gap: 12px; align-items: start; }
+@media (min-width: 1100px) { .faq { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 details { border: 1px solid var(--border); border-radius: 12px; background: var(--card); padding: 0 20px; }
 summary { cursor: pointer; padding: 16px 0; font-weight: 600; list-style-position: outside; }
 details p { margin: 0 0 16px; color: var(--muted); }
