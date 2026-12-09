@@ -33,6 +33,7 @@ import { linkify } from './linkify';
 import { SandboxedHtml } from './SandboxedHtml';
 import { InvitationCard } from '../calendar/InvitationCard';
 import { ThreadHistory } from './ThreadHistory';
+import { AiTools } from '../ai/AiTools';
 import { ReadReceiptBar } from './ReadReceiptBar';
 import { MessageSecurity } from './MessageSecurity';
 
@@ -573,6 +574,9 @@ const MessageView = forwardRef<HTMLElement, Props & { item: MessageListItem; id:
     />
   );
 
+  // Summaries and translations, when the user turned AI on.
+  const aiTools = <AiTools key={message.id} message={message} />;
+
   const textBody = (
     <div className="reader__text">
       {linkify(message.text ?? '').map((part, i) =>
@@ -774,6 +778,7 @@ const MessageView = forwardRef<HTMLElement, Props & { item: MessageListItem; id:
               </div>
             )}
             {security}
+            {aiTools}
             {blocked && (
               <div className="images-strip" role="status">
                 <Icon name="image" size={16} />
@@ -1093,6 +1098,7 @@ const MessageView = forwardRef<HTMLElement, Props & { item: MessageListItem; id:
         </header>
 
         {security}
+        {aiTools}
 
         {message.html !== null && message.blockedRemoteImages > 0 && !remoteShown && (
           <div className="images-bar" role="status">

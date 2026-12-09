@@ -18,6 +18,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 pub mod accounts;
+pub mod ai;
 pub mod assistant;
 pub mod attachments;
 pub mod automation;

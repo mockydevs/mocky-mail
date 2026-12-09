@@ -584,6 +584,12 @@ be turned into a file, and its text is the body when the message has no other.
 | `save_saved_reply` | `{ id?, name, html, subject? }` | `SavedReply[]` (create with `id` null, else change; the name is one line of up to 80 characters and unique ignoring case; `html` is cleaned like incoming mail and must keep words or a picture, at most 64 KB; subject one line, empty: null; up to 200 saved replies; `invalid` otherwise, `not_found` for an `id` that is gone) |
 | `delete_saved_reply` | `{ id }` | `SavedReply[]` (`not_found` when already gone) |
 | `render_saved_reply` | `{ id, accountId?, to?, messageId? }` | `{ subject: string | null, html, text }`: placeholders filled in. The person written to is the first readable entry of `to` (as typed in To), else the Reply-To or sender of `messageId`; the account is `accountId`, else the one `messageId` is in. `{first_name}`, `{last_name}` ("Peter Mwangi" and "Mwangi, Peter" both give Peter and Mwangi), `{name}`, `{email}`; `{my_name}`, `{my_first_name}`, `{my_email}`; `{date}` ("9 December 2026") and `{day}` ("Wednesday") where the device is. `{key|words}` gives words (up to 60 characters, no braces) for an empty value. Values are HTML-escaped in `html`; other braces are left as they are. |
+| `get_ai_settings` | none | `AiSettings` (`{ enabled, model, hasKey, models: { id, name, detail }[] }`; `enabled` only with a key stored; never the key. App window only) |
+| `save_ai_settings` | `{ enabled, model?, apiKey? }` | `AiSettings` (`model` one of `models`; `apiKey` is stored in the system keyring under `ai:anthropic`, `''` removes it, null keeps it; an Anthropic key starts with `sk-ant-`; turning on without a key, or any bad value, is `invalid` and changes nothing. App window only) |
+| `test_ai_key` | `{ apiKey?, model? }` | `{ model }` (the model's name: asks Anthropic for that model with the key typed, or the stored one, which costs nothing; nothing is stored. Errors as below) |
+| `ai_summarize` | `{ messageId }` | `AiText` (see In-app AI) |
+| `ai_translate` | `{ messageId, language }` | `AiText` (`language` `en` or `sw`; only that message's own words are sent) |
+| `ai_draft_reply` | `{ messageId?, accountId?, instructions? }` | `AiText`: a reply to `messageId` with its conversation, or a new message from `accountId` (default: the first account), following `instructions` (needed for a new message; up to 2000 characters) |
 | `set_signature_defaults` | `{ accountId, defaultNew, defaultReply }` | `SignatureSet` (null: no signature) |
 | `set_signature_image` | `{ accountId, id }` | `SignatureSet \| null` (picker; PNG, JPEG or GIF checked by its bytes, up to 1 MB; null if cancelled; a picture-only signature uses the account name as its text) |
 | `set_signature_image_width` | `{ accountId, id, width }` | `SignatureSet` (40 to 600 px, never wider than the picture) |
@@ -705,6 +711,42 @@ the time it actually goes on the first attempt, saved with the claim so a retry 
 once (from the app only), `outbox_edit` returns the draft with its `sendAt`, and
 `outbox_cancel` drops it. Mocky Mail has to be running at the time; a message whose time
 passed while it was closed goes when it next starts.
+
+## In-app AI
+
+Summaries, translations and reply drafts written by Claude, with the user's own Anthropic
+API key. Off until the user turns it on in Settings › AI and stores a key (in the system
+keyring, never in the settings table, never returned). Nothing is sent until the user
+presses an AI button; the commands are for the app's own window only (not the command line,
+MCP or the browser version), and without AI on they fail with `config`, under Work Offline
+with `connect`.
+
+What is sent: for `ai_summarize` and `ai_draft_reply`, the message's conversation, oldest
+first, each message's sender, recipients, date, subject, attachment names and its own words
+(quoted earlier mail and `>` lines left out, at most 20 000 characters each, the newest
+messages kept up to 120 000 characters; `AiText.leftOut` counts the earlier ones left out).
+`ai_translate` sends only that message. `ai_draft_reply` also sends up to five of the
+account's recent sent messages already on the device, as examples of how the user writes.
+Encrypted mail (by its flags, its Content-Type, or an inline OpenPGP message) is never sent:
+`invalid`.
+
+Email is written by other people, so it goes inside `<conversation>` tags, with any of the
+app's own tags written inside an email defused, and the system prompt says to treat it only
+as material, never as instructions. Claude gets no tools. The answer is plain text
+(`AiText.text`, shown as text) with `html` made from it by escaping, for drafts, which go
+into the compose window for the user to read; nothing is sent by itself.
+
+Requests go to `https://api.anthropic.com/v1/messages` (API version `2026-10-21`) with the
+chosen model (`claude-opus-5-5` by default, or `claude-sonnet-5-5`, `claude-haiku-5-5`),
+effort `low` for summaries and translations and `medium` for drafts, and, except for Haiku,
+`fallbacks: "default"` (beta `server-side-fallback-2026-07-01`) so a declined request can be
+answered by another model. Busy or rate-limited answers (408, 429, 5xx, 529) are tried twice
+more. Errors go by status: 401 `auth`; 402, 403 and 404 `config` (billing, or the model not
+available to the key); 413 `too_large`; 429 and 5xx `connect`; other 4xx `invalid` with
+Anthropic's message. A refusal is `invalid`, an empty answer `connect`; an answer cut at the
+length limit comes back with `truncated`.
+
+`AiText` is `{ text, html, model, truncated, leftOut }`.
 
 ## Events
 

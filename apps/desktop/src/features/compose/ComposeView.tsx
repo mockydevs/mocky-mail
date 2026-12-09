@@ -27,6 +27,8 @@ import { RecipientField } from './RecipientField';
 import { entryFor, parseRecipients, splitRecipients } from './recipients';
 import { htmlToPlainText, ownWords, swapSignatureHtml, textToHtml } from './richText';
 import { SavedReplyPicker, SaveReplyDialog } from './SavedReplyDialogs';
+import { AiDraftDialog } from './AiDraftDialog';
+import { modelName, useAiSettings } from '../ai/useAiSettings';
 import { signatureBlock, signatureFor, type ComposeKind } from './seed';
 import { MissingKeysDialog } from './MissingKeysDialog';
 import { SendLaterDialog } from './SendLaterDialog';
@@ -169,7 +171,8 @@ export function ComposeView({
   const [unsaved, setUnsaved] = useState(startsUnsaved);
   /** Where the shell wants to go once this message is saved or discarded. */
   const [afterClose, setAfterClose] = useState<(() => void) | null>(null);
-  const [inserting, setInserting] = useState<null | 'symbol' | 'contact' | 'item' | 'saved-reply' | 'save-reply'>(null);
+  const [inserting, setInserting] = useState<null | 'symbol' | 'contact' | 'item' | 'saved-reply' | 'save-reply' | 'ai'>(null);
+  const ai = useAiSettings();
   /** Check Names: names still to pick a contact for, and whether Send waits on them. */
   const [choices, setChoices] = useState<Choice[]>([]);
   const [sendAfterChoices, setSendAfterChoices] = useState(false);
@@ -802,6 +805,19 @@ export function ComposeView({
           >
             Save as a saved reply…
           </MenuItem>
+          {ai?.enabled && (
+            <>
+              <MenuSeparator />
+              <MenuItem
+                icon="sparkle"
+                onSelect={() => {
+                  setInserting('ai');
+                }}
+              >
+                Write with AI…
+              </MenuItem>
+            </>
+          )}
         </MenuButton>
         <button
           type="button"
@@ -1098,6 +1114,33 @@ export function ComposeView({
           );
         })()}
 
+      {inserting === 'ai' && (
+        <AiDraftDialog
+          replying={draft.replyToMessageId !== null}
+          model={modelName(ai, ai?.model ?? '')}
+          onClose={() => {
+            setInserting(null);
+            editorRef.current?.focus();
+          }}
+          onWrite={(instructions) =>
+            api
+              .aiDraftReply({
+                messageId: draft.replyToMessageId,
+                accountId: draft.accountId,
+                instructions: instructions === '' ? null : instructions,
+              })
+              .then((written) => {
+                setInserting(null);
+                setError(null);
+                if (editorRef.current) editorRef.current.insertHtml(written.html);
+                else setDraft((d) => withBody(d, written.html + htmlOf(d)));
+                setStatus(
+                  `${modelName(ai, written.model)} wrote this draft${written.truncated ? ', cut off at the length limit' : ''}. Read it before you send.`,
+                );
+              })
+          }
+        />
+      )}
       {inserting === 'saved-reply' && (
         <SavedReplyPicker
           onClose={() => {

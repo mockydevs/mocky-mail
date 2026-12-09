@@ -6622,3 +6622,79 @@ button.contact-row:hover,
   color: var(--muted);
   font-size: 13px;
 }
+
+/* In-app AI: Settings › AI, the reading pane's AI bar and its answers. */
+.ai-settings__key {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.ai-tools {
+  margin-top: 12px;
+}
+
+.ai-tools__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ai-tools__card {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--info-border);
+  border-radius: 10px;
+  background: var(--info-bg);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.ai-tools__card--error {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.ai-tools__card p {
+  margin: 0 0 6px;
+}
+
+.ai-tools__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--info-text);
+}
+
+.ai-tools__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  user-select: text;
+}
+
+.ai-tools__note {
+  margin-top: 8px !important;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ai-tools__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

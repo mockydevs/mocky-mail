@@ -143,6 +143,17 @@ export function createTauriMailApi(): MailApi {
     deleteSavedReply: (id) => call('delete_saved_reply', { id }),
     renderSavedReply: (id, target) =>
       call('render_saved_reply', { id, accountId: target.accountId ?? null, to: target.to ?? null, messageId: target.messageId ?? null }),
+    getAiSettings: () => call('get_ai_settings'),
+    saveAiSettings: (enabled, model, apiKey) => call('save_ai_settings', { enabled, model, apiKey }),
+    testAiKey: (apiKey, model) => call('test_ai_key', { apiKey, model }),
+    aiSummarize: (messageId) => call('ai_summarize', { messageId }),
+    aiTranslate: (messageId, language) => call('ai_translate', { messageId, language }),
+    aiDraftReply: (target) =>
+      call('ai_draft_reply', {
+        messageId: target.messageId ?? null,
+        accountId: target.accountId ?? null,
+        instructions: target.instructions ?? null,
+      }),
     setSignatureDefaults: (accountId, defaultNew, defaultReply) =>
       call('set_signature_defaults', { accountId, defaultNew, defaultReply }),
     setSignatureImage: (accountId, id) => call('set_signature_image', { accountId, id }),

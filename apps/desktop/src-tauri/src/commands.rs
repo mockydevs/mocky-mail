@@ -1158,6 +1158,65 @@ pub fn render_saved_reply(
     mail_app::saved_replies::render_saved_reply(&ctx, id, account_id, to, message_id)
 }
 
+/// `get_ai_settings`: whether in-app AI is on, its model, and whether a
+/// key is stored (never the key).
+#[tauri::command]
+pub fn get_ai_settings(ctx: State<'_, Ctx>) -> AppResult<mail_app::ai::AiSettings> {
+    mail_app::ai::get_ai_settings(&ctx)
+}
+
+/// `save_ai_settings`: turn AI on or off, pick the model, store or remove
+/// the key.
+#[tauri::command]
+pub fn save_ai_settings(
+    ctx: State<'_, Ctx>,
+    enabled: bool,
+    model: Option<String>,
+    api_key: Option<String>,
+) -> AppResult<mail_app::ai::AiSettings> {
+    mail_app::ai::save_ai_settings(&ctx, enabled, model, api_key)
+}
+
+/// `test_ai_key`: check a key and model with Anthropic.
+#[tauri::command]
+pub async fn test_ai_key(
+    ctx: State<'_, Ctx>,
+    api_key: Option<String>,
+    model: Option<String>,
+) -> AppResult<mail_app::ai::AiKeyCheck> {
+    mail_app::ai::test_ai_key(&ctx, api_key, model).await
+}
+
+/// `ai_summarize`: a summary of a message's conversation.
+#[tauri::command]
+pub async fn ai_summarize(
+    ctx: State<'_, Ctx>,
+    message_id: String,
+) -> AppResult<mail_app::ai::AiText> {
+    mail_app::ai::ai_summarize(&ctx, message_id).await
+}
+
+/// `ai_translate`: a message's text in English or Swahili.
+#[tauri::command]
+pub async fn ai_translate(
+    ctx: State<'_, Ctx>,
+    message_id: String,
+    language: String,
+) -> AppResult<mail_app::ai::AiText> {
+    mail_app::ai::ai_translate(&ctx, message_id, language).await
+}
+
+/// `ai_draft_reply`: a draft in the user's voice.
+#[tauri::command]
+pub async fn ai_draft_reply(
+    ctx: State<'_, Ctx>,
+    message_id: Option<String>,
+    account_id: Option<String>,
+    instructions: Option<String>,
+) -> AppResult<mail_app::ai::AiText> {
+    mail_app::ai::ai_draft_reply(&ctx, message_id, account_id, instructions).await
+}
+
 /// `set_signature_defaults`: which signature new messages, and which
 /// replies and forwards, start with (null: none).
 #[tauri::command]

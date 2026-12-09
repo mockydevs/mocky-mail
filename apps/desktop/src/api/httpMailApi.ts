@@ -494,6 +494,13 @@ export function createHttpMailApi(options: HttpMailApiOptions): HttpMailApi {
     deleteSavedReply: (id) => call('delete_saved_reply', { id }),
     renderSavedReply: (id, target) =>
       call('render_saved_reply', { id, accountId: target.accountId ?? null, to: target.to ?? null, messageId: target.messageId ?? null }),
+    // In-app AI keeps the user's key on their own device: not in the browser version.
+    getAiSettings: () => Promise.resolve({ enabled: false, model: 'claude-opus-5-5', hasKey: false, models: [] }),
+    saveAiSettings: () => Promise.reject(notInBrowser('AI')),
+    testAiKey: () => Promise.reject(notInBrowser('AI')),
+    aiSummarize: () => Promise.reject(notInBrowser('AI')),
+    aiTranslate: () => Promise.reject(notInBrowser('AI')),
+    aiDraftReply: () => Promise.reject(notInBrowser('AI')),
     setSignatureDefaults: (accountId, defaultNew, defaultReply) =>
       call('set_signature_defaults', { accountId, defaultNew, defaultReply }),
     setSignatureImage: (accountId, id) => withFiles(PICKS.picture, 'set_signature_image', { accountId, id }),
