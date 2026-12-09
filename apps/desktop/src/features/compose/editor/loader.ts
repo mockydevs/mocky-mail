@@ -5,6 +5,8 @@ export interface EditorHandle {
   focus(): void;
   /** Type this at the cursor (a symbol from Insert). */
   insertText(text: string): void;
+  /** Put this HTML at the cursor (a saved reply); the editor keeps what it can show. */
+  insertHtml(html: string): void;
 }
 
 export interface RichEditorProps {

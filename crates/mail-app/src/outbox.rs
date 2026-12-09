@@ -81,6 +81,35 @@ pub struct Draft {
     /// S/MIME or `OpenPGP`; left out: the account's preferred kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) security_kind: Option<mail_sync::security::SecurityKind>,
+    /// Send later: when to send it (Unix seconds, or a date and time as text,
+    /// as [`crate::assistant::parse_send_at`] reads it). Left out: at once.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "send_at_from"
+    )]
+    pub(crate) send_at: Option<u64>,
+}
+
+/// `sendAt` as seconds or as text (from the command line or an assistant).
+fn send_at_from<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("sendAt must be a time from 1970 on.")),
+        Some(serde_json::Value::String(text)) => crate::assistant::parse_send_at(&text)
+            .map(Some)
+            .map_err(|e| D::Error::custom(e.message)),
+        Some(_) => Err(D::Error::custom(
+            "sendAt must be a date and time, or Unix seconds.",
+        )),
+    }
 }
 
 impl Draft {
@@ -183,6 +212,9 @@ pub struct OutboxDto {
     attempts: u32,
     status: OutboxState,
     progress: Option<f64>,
+    /// Send later, still waiting for its time: that time. Null otherwise
+    /// (sent at once, sent early with Send now, or being retried).
+    scheduled_for: Option<u64>,
 }
 
 /// Convert a stored entry for the interface.
@@ -198,7 +230,32 @@ pub fn dto(entry: &OutboxEntry) -> OutboxDto {
         attempts: entry.item.attempts,
         status: entry.item.state.clone(),
         progress: None,
+        scheduled_for: entry.item.waiting_for_time(),
     }
+}
+
+/// Send later: the furthest ahead a message can be scheduled.
+pub const MAX_SEND_LATER_SECS: u64 = 366 * 24 * 60 * 60;
+/// Send later: how far in the past a chosen time may be (the clock moved on
+/// while the message was being finished) and still send, at once.
+pub const SEND_LATER_GRACE_SECS: u64 = 5 * 60;
+
+/// Check a send-later time against `now`.
+///
+/// # Errors
+/// `invalid` when the time has clearly passed or is more than a year away.
+pub fn check_send_at(at: u64, now: u64) -> AppResult<()> {
+    if at.saturating_add(SEND_LATER_GRACE_SECS) < now {
+        return Err(AppError::invalid(
+            "That time has already passed. Pick a later time, or send it now.",
+        ));
+    }
+    if at > now.saturating_add(MAX_SEND_LATER_SECS) {
+        return Err(AppError::invalid(
+            "Messages can be scheduled up to a year ahead. Pick an earlier time.",
+        ));
+    }
+    Ok(())
 }
 
 fn limit_for(account: &Account) -> u64 {
@@ -357,6 +414,9 @@ pub async fn check_draft(ctx: &Ctx, draft: Draft) -> AppResult<DraftCheck> {
     for (name, value) in [("To", &draft.to), ("Cc", &draft.cc), ("Bcc", &draft.bcc)] {
         field(name, value)?;
     }
+    if let Some(at) = draft.send_at {
+        check_send_at(at, now())?;
+    }
     let (_, estimated_bytes, limit_bytes, _) = measure(state, &draft).await?;
     Ok(DraftCheck {
         estimated_bytes,
@@ -396,6 +456,10 @@ fn undo_delay(ctx: &Ctx) -> AppResult<u64> {
 /// `send_message`: queue it; the worker sends it.
 pub async fn send_message(ctx: &Ctx, draft: Draft) -> AppResult<OutboxDto> {
     let state = &ctx.state;
+    // Checked first: a time that has passed must not queue anything.
+    if let Some(at) = draft.send_at {
+        check_send_at(at, now())?;
+    }
     let (account, message) = prepare(state, &draft).await?;
     let built = build(&message)?;
     // Signed and encrypted (as asked) before it is queued: the Outbox and
@@ -421,7 +485,10 @@ pub async fn send_message(ctx: &Ctx, draft: Draft) -> AppResult<OutboxDto> {
         message_id_header: Some(built.message_id),
         reply_to_message_id: draft.reply_to_message_id.clone(),
         sent_folder_hint: folder_path(state, &account.id, FolderRole::Sent)?,
-        item: OutboxItem::scheduled(created_at, undo_delay(ctx)?),
+        item: match draft.send_at {
+            Some(at) => OutboxItem::send_later(created_at, at, undo_delay(ctx)?),
+            None => OutboxItem::scheduled(created_at, undo_delay(ctx)?),
+        },
     })?;
     // The message is queued. A failure tidying up the saved draft must not
     // be reported as a failed send, or the user sends it a second time.
@@ -580,9 +647,11 @@ pub fn outbox_send_now(ctx: &Ctx, id: String) -> AppResult<()> {
         && before.attempts == 0
         && matches!(before.state, OutboxState::Queued { next_attempt_at, .. } if next_attempt_at > now())
     {
-        return Err(AppError::invalid(
-            "This message is still waiting so it can be undone; it sends by itself in a few seconds. Only Mocky Mail's own window can send it sooner.",
-        ));
+        return Err(AppError::invalid(if before.waiting_for_time().is_some() {
+            "This message is scheduled to send later and sends by itself at that time. Only Mocky Mail's own window can send it sooner."
+        } else {
+            "This message is still waiting so it can be undone; it sends by itself in a few seconds. Only Mocky Mail's own window can send it sooner."
+        }));
     }
     let mut item = before.clone();
     transition(item.send_now(now()))?;
@@ -699,6 +768,8 @@ pub async fn outbox_edit(ctx: &Ctx, id: String) -> AppResult<Draft> {
         sign: signed.map(|_| true),
         encrypt: encrypted.map(|_| true),
         security_kind: encrypted.or(signed),
+        // Editing a message scheduled for later keeps its time.
+        send_at: message.entry.item.waiting_for_time(),
     })
 }
 
@@ -742,6 +813,7 @@ pub async fn draft_from_saved(ctx: &Ctx, message_id: &str) -> AppResult<Draft> {
         sign: signed.map(|_| true),
         encrypt: encrypted.map(|_| true),
         security_kind: encrypted.or(signed),
+        send_at: None,
     })
 }
 
@@ -1022,7 +1094,7 @@ async fn check_sent(state: &AppState, entry: &OutboxEntry) -> AppResult<SentChec
 
 async fn send_one(ctx: &Ctx, state: &AppState, entry: &OutboxEntry) -> AppResult<()> {
     let account = state.store.get_account(&entry.account_id)?;
-    let message = match state.store.get_outbox(&entry.id) {
+    let mut message = match state.store.get_outbox(&entry.id) {
         Ok(message) => message,
         // Cancelled or edited since the list was read: skip it.
         Err(mail_store::StoreError::NotFound(_)) => return Ok(()),
@@ -1041,8 +1113,25 @@ async fn send_one(ctx: &Ctx, state: &AppState, entry: &OutboxEntry) -> AppResult
     // Saved before the network call: if the app dies now, restart recovery
     // knows this message may have gone out. Claimed only if nobody cancelled
     // or edited it since the list was read.
+    let dated = entry.item.needs_send_date();
     transition(item.begin_send(now()))?;
-    if !replace(ctx, state, &entry.id, &entry.item, &item)? {
+    let claimed = if dated {
+        // Sent later: dated now, as it goes. Saved with the claim, so a retry
+        // and the copy in Sent carry the same Date.
+        let raw = mail_sync::outgoing::with_date(&message.raw, now());
+        let claimed =
+            state
+                .store
+                .replace_outbox_item_and_raw(&entry.id, &entry.item, &item, &raw)?;
+        if claimed {
+            message.raw = raw;
+            events::outbox_changed(ctx, state);
+        }
+        claimed
+    } else {
+        replace(ctx, state, &entry.id, &entry.item, &item)?
+    };
+    if !claimed {
         return Ok(());
     }
 
@@ -1259,5 +1348,227 @@ mod tests {
             after_search_error(&SyncError::Invalid("line break".into())),
             Some(SentCheck::Impossible(NO_MESSAGE_ID))
         );
+    }
+
+    #[test]
+    fn send_later_times_must_be_ahead_but_within_a_year() {
+        let now = 1_800_000_000;
+        assert!(check_send_at(now + 3_600, now).is_ok());
+        // A few minutes late (the clock moved on while finishing it): fine.
+        assert!(check_send_at(now - SEND_LATER_GRACE_SECS, now).is_ok());
+        let passed = check_send_at(now - SEND_LATER_GRACE_SECS - 1, now).unwrap_err();
+        assert_eq!(passed.kind, "invalid");
+        assert!(
+            passed.message.contains("already passed"),
+            "{}",
+            passed.message
+        );
+        assert!(check_send_at(now + MAX_SEND_LATER_SECS, now).is_ok());
+        let far = check_send_at(now + MAX_SEND_LATER_SECS + 1, now).unwrap_err();
+        assert!(far.message.contains("a year"), "{}", far.message);
+        // Extremes don't overflow.
+        assert!(check_send_at(0, u64::MAX).is_err());
+        assert!(check_send_at(u64::MAX, 0).is_err());
+        assert!(check_send_at(u64::MAX, u64::MAX).is_ok());
+    }
+
+    mod send_later {
+        use super::super::*;
+        use crate::assistant::tests::fixture;
+
+        fn draft(ctx: &Ctx, send_at: Option<u64>) -> Draft {
+            let account = ctx.state.store.list_accounts().unwrap().remove(0);
+            serde_json::from_value(serde_json::json!({
+                "accountId": account.id,
+                "to": "ann@client.example",
+                "cc": "",
+                "bcc": "",
+                "subject": "Proposal",
+                "bodyText": "Hi Ann, the proposal is attached.",
+                "inReplyTo": null,
+                "references": [],
+                "attachments": [],
+                "replyToMessageId": null,
+                "draftMessageId": null,
+                "sendAt": send_at,
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn send_at_comes_as_seconds_or_as_text() {
+            let with = |value: serde_json::Value| {
+                let mut json = serde_json::json!({
+                    "accountId": "a", "to": "x@y.example", "cc": "", "bcc": "",
+                    "subject": "", "bodyText": "", "inReplyTo": null, "references": [],
+                    "attachments": [], "replyToMessageId": null, "draftMessageId": null,
+                });
+                json["sendAt"] = value;
+                serde_json::from_value::<Draft>(json)
+            };
+            assert_eq!(
+                with(serde_json::json!(1_796_800_000)).unwrap().send_at,
+                Some(1_796_800_000)
+            );
+            assert_eq!(
+                with(serde_json::json!("2026-12-10T06:00:00Z"))
+                    .unwrap()
+                    .send_at,
+                Some(1_796_882_400)
+            );
+            assert_eq!(with(serde_json::Value::Null).unwrap().send_at, None);
+            for bad in [
+                serde_json::json!("whenever"),
+                serde_json::json!(-1),
+                serde_json::json!(1.5),
+                serde_json::json!(true),
+            ] {
+                let error = with(bad.clone()).unwrap_err().to_string();
+                assert!(error.contains("sendAt"), "{bad}: {error}");
+            }
+            // Left out entirely, and not written back when empty.
+            let mut plain = with(serde_json::Value::Null).unwrap();
+            plain.send_at = None;
+            assert!(
+                serde_json::to_value(&plain)
+                    .unwrap()
+                    .get("sendAt")
+                    .is_none()
+            );
+        }
+
+        fn next_attempt(ctx: &Ctx, id: &str) -> u64 {
+            match ctx.state.store.get_outbox(id).unwrap().entry.item.state {
+                OutboxState::Queued {
+                    next_attempt_at, ..
+                } => next_attempt_at,
+                other => panic!("not queued: {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_message_sent_later_waits_for_its_time_and_editing_keeps_it() {
+            let f = fixture();
+            let at = now() + 3 * 3_600;
+            let queued = Box::pin(send_message(&f.ctx, draft(&f.ctx, Some(at))))
+                .await
+                .unwrap();
+            assert_eq!(queued.scheduled_for, Some(at));
+            assert_eq!(next_attempt(&f.ctx, &queued.id), at);
+            let json = serde_json::to_value(&queued).unwrap();
+            assert_eq!(json["scheduledFor"], serde_json::json!(at));
+            // The Outbox lists it with its time.
+            let listed = list_outbox(&f.ctx).unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].scheduled_for, Some(at));
+            // Taking it back into compose keeps the time it was set for.
+            let back = Box::pin(outbox_edit(&f.ctx, queued.id.clone()))
+                .await
+                .unwrap();
+            assert_eq!(back.send_at, Some(at));
+            assert!(list_outbox(&f.ctx).unwrap().is_empty());
+            // A message sent at once has no time.
+            let plain = Box::pin(send_message(&f.ctx, draft(&f.ctx, None)))
+                .await
+                .unwrap();
+            assert_eq!(plain.scheduled_for, None);
+            let json = serde_json::to_value(&plain).unwrap();
+            assert!(json["scheduledFor"].is_null());
+        }
+
+        #[tokio::test]
+        async fn a_passed_or_far_off_time_queues_nothing() {
+            let f = fixture();
+            for at in [now() - 3_600, now() + MAX_SEND_LATER_SECS + 3_600] {
+                let error = Box::pin(send_message(&f.ctx, draft(&f.ctx, Some(at))))
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.kind, "invalid");
+                let checked = Box::pin(check_draft(&f.ctx, draft(&f.ctx, Some(at)))).await;
+                assert_eq!(checked.err().map(|e| e.kind), Some("invalid"));
+            }
+            assert!(list_outbox(&f.ctx).unwrap().is_empty());
+            // A minute late: sent after the usual undo wait, not refused.
+            let late = Box::pin(send_message(&f.ctx, draft(&f.ctx, Some(now() - 60))))
+                .await
+                .unwrap();
+            assert_eq!(late.scheduled_for, None);
+            let wait = next_attempt(&f.ctx, &late.id).saturating_sub(late.created_at);
+            assert_eq!(wait, 5);
+        }
+
+        #[tokio::test]
+        async fn only_the_user_can_send_a_scheduled_message_early() {
+            let f = fixture();
+            let queued = Box::pin(send_message(&f.ctx, draft(&f.ctx, Some(now() + 86_400))))
+                .await
+                .unwrap();
+            let program = f.ctx.for_automation();
+            let early = outbox_send_now(&program, queued.id.clone()).unwrap_err();
+            assert!(early.message.contains("scheduled"), "{}", early.message);
+            outbox_send_now(&f.ctx, queued.id.clone()).unwrap();
+            let entry = f.ctx.state.store.get_outbox(&queued.id).unwrap().entry;
+            assert_eq!(dto(&entry).scheduled_for, None);
+            assert!(entry.item.is_due(now()));
+            // A program's own scheduled message also waits for its time.
+            let mine = Box::pin(send_message(&program, draft(&f.ctx, Some(now() + 600))))
+                .await
+                .unwrap();
+            assert_eq!(mine.scheduled_for.map(|at| at > now()), Some(true));
+        }
+
+        #[tokio::test]
+        async fn it_is_dated_when_it_first_goes_and_keeps_that_date() {
+            let f = fixture();
+            let account = f.ctx.state.store.list_accounts().unwrap().remove(0);
+            let due = now() - 30;
+            let id = f
+                .ctx
+                .state
+                .store
+                .insert_outbox(&NewOutbox {
+                    account_id: account.id.clone(),
+                    created_at: due - 3_600,
+                    to: vec![Mailbox {
+                        name: None,
+                        address: "ann@client.example".into(),
+                    }],
+                    subject: "Proposal".into(),
+                    preview: "Hi".into(),
+                    raw: b"From: don@mocky.co.ke\r\nTo: ann@client.example\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\nMessage-ID: <later@mocky.co.ke>\r\nSubject: Proposal\r\n\r\nHi\r\n".to_vec(),
+                    recipients: vec!["ann@client.example".into()],
+                    message_id_header: Some("later@mocky.co.ke".into()),
+                    reply_to_message_id: None,
+                    sent_folder_hint: None,
+                    item: OutboxItem::send_later(due - 3_600, due, 0),
+                })
+                .unwrap();
+            let entry = f.ctx.state.store.get_outbox(&id).unwrap().entry;
+            // No password is stored, so the attempt stops before the network
+            // and the message waits to be retried.
+            Box::pin(send_one(&f.ctx, &f.ctx.state, &entry))
+                .await
+                .unwrap();
+            let after = f.ctx.state.store.get_outbox(&id).unwrap();
+            assert_eq!(after.entry.item.attempts, 1);
+            let raw = String::from_utf8_lossy(&after.raw).into_owned();
+            assert!(!raw.contains("1 Jan 2024"), "{raw}");
+            let date_line = raw.lines().find(|l| l.starts_with("Date: ")).unwrap();
+            let dated = chrono::DateTime::parse_from_rfc2822(&date_line[6..])
+                .unwrap()
+                .timestamp();
+            let sent = i64::try_from(now()).unwrap();
+            assert!((sent - 5..=sent).contains(&dated), "{dated} vs {sent}");
+            assert!(raw.ends_with("Subject: Proposal\r\n\r\nHi\r\n"));
+            // The retry keeps that Date.
+            outbox_send_now(&f.ctx, id.clone()).unwrap();
+            let entry = f.ctx.state.store.get_outbox(&id).unwrap().entry;
+            Box::pin(send_one(&f.ctx, &f.ctx.state, &entry))
+                .await
+                .unwrap();
+            let again = f.ctx.state.store.get_outbox(&id).unwrap();
+            assert_eq!(again.raw, after.raw);
+            assert_eq!(again.entry.item.attempts, 2);
+        }
     }
 }

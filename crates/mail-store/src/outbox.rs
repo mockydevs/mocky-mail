@@ -259,6 +259,33 @@ impl Store {
         Ok(true)
     }
 
+    /// As [`Self::replace_outbox_item`], and replace the bytes to send in the
+    /// same step: a message sent later gets its Date header as it starts
+    /// sending, and every later attempt and the copy in Sent use those bytes.
+    ///
+    /// # Errors
+    /// On database or JSON errors.
+    pub fn replace_outbox_item_and_raw(
+        &self,
+        id: &str,
+        expected: &OutboxItem,
+        new: &OutboxItem,
+        raw: &[u8],
+    ) -> Result<bool> {
+        let conn = self.conn();
+        if !outbox_item_is(&conn, id, expected)? {
+            return Ok(false);
+        }
+        let json = serde_json::to_string(new)?;
+        durably(&conn, |conn| {
+            conn.execute(
+                "UPDATE outbox SET item = ?2, raw = ?3 WHERE id = ?1",
+                params![id, json, raw],
+            )
+        })?;
+        Ok(true)
+    }
+
     /// Delete an outbox entry only if its item is still `expected`.
     /// Returns `false`, deleting nothing, when it is gone or has changed
     /// (for example, sending has started).
@@ -447,6 +474,41 @@ mod tests {
             store.get_outbox(&id),
             Err(StoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_send_later_message_is_claimed_with_its_new_bytes_or_not_at_all() {
+        let store = Store::open_in_memory().unwrap();
+        let account = add_account(&store, "a@example.com");
+        let mut new = new_outbox(&account);
+        new.item = OutboxItem::send_later(100, 900, 5);
+        let id = store.insert_outbox(&new).unwrap();
+        let before = new.item.clone();
+        let mut sending = before.clone();
+        sending.begin_send(900).unwrap();
+        // Someone else changed it first: neither the state nor the bytes change.
+        assert!(
+            !store
+                .replace_outbox_item_and_raw(&id, &sending, &sending, b"dated")
+                .unwrap()
+        );
+        assert_eq!(store.get_outbox(&id).unwrap().raw, new.raw);
+        assert!(
+            store
+                .replace_outbox_item_and_raw(&id, &before, &sending, b"dated")
+                .unwrap()
+        );
+        let got = store.get_outbox(&id).unwrap();
+        assert_eq!(got.raw, b"dated");
+        assert_eq!(got.entry.item, sending);
+        assert_eq!(got.entry.item.scheduled_for, Some(900));
+        // Gone: nothing to claim.
+        assert!(store.delete_outbox(&id).unwrap());
+        assert!(
+            !store
+                .replace_outbox_item_and_raw(&id, &sending, &sending, b"x")
+                .unwrap()
+        );
     }
 
     #[test]

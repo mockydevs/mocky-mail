@@ -194,6 +194,9 @@ type Draft = {
   sign?: boolean;                    // missing: Settings.signByDefault (when the account has a key of the kind)
   encrypt?: boolean;                 // to every recipient (Bcc too) and the sender; missing: Settings.encryptWhenPossible
   securityKind?: SecurityKind;       // missing: the account's preferred kind (get_account_keys)
+  sendAt?: number | string | null;   // send later: Unix seconds, or text as parse_send_at reads it (RFC 3339,
+                                     // "YYYY-MM-DDTHH:MM[:SS]" or with a space, in this computer's time).
+                                     // See "Send later". null/missing: at once. outbox_edit returns it.
 };
 
 type OutboxState =
@@ -206,6 +209,7 @@ type OutboxEntry = {
   id: string; accountId: string; to: Mailbox[]; subject: string; preview: string;
   createdAt: number; attempts: number; status: OutboxState;
   progress: number | null;            // 0..1 while sending, else null
+  scheduledFor?: number | null;       // send later, still waiting for that time; null once sent early or tried
 };
 
 type Settings = { theme: "system" | "light" | "dark"; remoteImages: "block" | "allow"; notifications: boolean;
@@ -527,10 +531,10 @@ be turned into a file, and its text is the body when the message has no other.
 | `create_draft` | `{ from?, to?, cc?, bcc?, subject?, body?, html?, attachmentPaths?, signature? }` | `DraftResult` (`from`: an account's id or address, optional with one account; addresses checked first; `attachmentPaths` as `attach_file` takes them, at most 20; the account's new-message signature unless `signature: false`; then `save_draft`) |
 | `update_draft` | `{ id, to?, cc?, bcc?, subject?, body?, html?, attachmentPaths?, removeAttachments? }` | `DraftResult` (the draft as `get_draft` reads it, with the fields given replaced; `body`/`html` replace the whole text; `attachmentPaths` adds, `removeAttachments` removes by file name; saved over the old copy, which a compose window holding it doesn't learn about) |
 | `delete_draft` | `{ id }` | `void` (moves it to Trash) |
-| `send_draft` | `{ id }` | `OutboxEntry` (`send_message` with the draft as saved) |
-| `send_email` | `{ from?, to, cc?, bcc?, subject, body, html?, attachmentPaths?, signature? }` | `OutboxEntry` (as `create_draft`, then `send_message`; `invalid` with no recipient) |
-| `reply_to_message` | `{ id, body, html?, replyAll?, attachmentPaths?, includeAttachments?, quote?, signature?, send? }` | `ComposeResult` (recipients by `mail_core::compose::reply_recipients` (Reply-To first, the user's own addresses never, To and Cc with `replyAll`), `Re:` subject, `In-Reply-To`/`References`, the original quoted under the reply signature unless `quote: false` (`data-mocky-quote` around it with `html`), the original's attachments with `includeAttachments`; saved as a draft unless `send: true`) |
-| `forward_message` | `{ id, to, cc?, bcc?, body?, html?, attachmentPaths?, includeAttachments?, signature?, send? }` | `ComposeResult` (`Fwd:` subject, `References`, a "Forwarded message" header and the original's text, its attachments unless `includeAttachments: false` (programs and scripts left out and listed in `skippedAttachments`); saved as a draft unless `send: true`) |
+| `send_draft` | `{ id, sendAt? }` | `OutboxEntry` (`send_message` with the draft as saved, at `sendAt` if given) |
+| `send_email` | `{ from?, to, cc?, bcc?, subject, body, html?, attachmentPaths?, signature?, sendAt? }` | `OutboxEntry` (as `create_draft`, then `send_message`; `invalid` with no recipient) |
+| `reply_to_message` | `{ id, body, html?, replyAll?, attachmentPaths?, includeAttachments?, quote?, signature?, send?, sendAt? }` | `ComposeResult` (recipients by `mail_core::compose::reply_recipients` (Reply-To first, the user's own addresses never, To and Cc with `replyAll`), `Re:` subject, `In-Reply-To`/`References`, the original quoted under the reply signature unless `quote: false` (`data-mocky-quote` around it with `html`), the original's attachments with `includeAttachments`; saved as a draft unless `send: true` or `sendAt`) |
+| `forward_message` | `{ id, to, cc?, bcc?, body?, html?, attachmentPaths?, includeAttachments?, signature?, send?, sendAt? }` | `ComposeResult` (`Fwd:` subject, `References`, a "Forwarded message" header and the original's text, its attachments unless `includeAttachments: false` (programs and scripts left out and listed in `skippedAttachments`); saved as a draft unless `send: true` or `sendAt`) |
 | `check_draft` | `{ draft }` | `{ estimatedBytes: number; limitBytes: number }` or rejects `invalid`/`too_large` |
 | `send_message` | `{ draft }` | `OutboxEntry` (validated, queued and held for `Settings.undoSendSecs` so `outbox_edit`/`outbox_cancel` can undo it; outbox worker then sends; removes the saved draft `draft.draftMessageId` if set) |
 | `attachments_for_draft` | `{ messageId }` | `DraftAttachment[]` (copies of a message's attachments, usable in a Draft: forwarding, continuing a draft) |
@@ -576,6 +580,10 @@ be turned into a file, and its text is the body when the message has no other.
 | `list_signatures` | `{ accountId }` | `SignatureSet` (`{ items: (Signature & { id, name })[], defaultNew: string \| null, defaultReply: string \| null }`; the single signature older versions stored is moved into the list on first read) |
 | `save_signature` | `{ accountId, id: string \| null, name, html }` | `SignatureSet` (null `id` creates one; the HTML is sanitized like incoming mail; the picture is kept; the first signature becomes both defaults. Sending adds an HTML alternative with the full signature, and its picture as a `multipart/related` part `cid:signature-image@mocky.mail`, for whichever of the account's signatures still has its plain block in the body) |
 | `delete_signature` | `{ accountId, id }` | `SignatureSet` |
+| `list_saved_replies` | none | `SavedReply[]` (`{ id, name, subject: string | null, html, text, updatedAt }`, by name; one list for every account, kept as JSON in the settings table under `saved_replies`; an unreadable value reads as none) |
+| `save_saved_reply` | `{ id?, name, html, subject? }` | `SavedReply[]` (create with `id` null, else change; the name is one line of up to 80 characters and unique ignoring case; `html` is cleaned like incoming mail and must keep words or a picture, at most 64 KB; subject one line, empty: null; up to 200 saved replies; `invalid` otherwise, `not_found` for an `id` that is gone) |
+| `delete_saved_reply` | `{ id }` | `SavedReply[]` (`not_found` when already gone) |
+| `render_saved_reply` | `{ id, accountId?, to?, messageId? }` | `{ subject: string | null, html, text }`: placeholders filled in. The person written to is the first readable entry of `to` (as typed in To), else the Reply-To or sender of `messageId`; the account is `accountId`, else the one `messageId` is in. `{first_name}`, `{last_name}` ("Peter Mwangi" and "Mwangi, Peter" both give Peter and Mwangi), `{name}`, `{email}`; `{my_name}`, `{my_first_name}`, `{my_email}`; `{date}` ("9 December 2026") and `{day}` ("Wednesday") where the device is. `{key|words}` gives words (up to 60 characters, no braces) for an empty value. Values are HTML-escaped in `html`; other braces are left as they are. |
 | `set_signature_defaults` | `{ accountId, defaultNew, defaultReply }` | `SignatureSet` (null: no signature) |
 | `set_signature_image` | `{ accountId, id }` | `SignatureSet \| null` (picker; PNG, JPEG or GIF checked by its bytes, up to 1 MB; null if cancelled; a picture-only signature uses the account name as its text) |
 | `set_signature_image_width` | `{ accountId, id, width }` | `SignatureSet` (40 to 600 px, never wider than the picture) |
@@ -681,7 +689,22 @@ closed whenever the setting changes:
   never written for a program.
 - **Sending**: a message a program sends waits in the Outbox for at least 10 seconds
   (`Settings.undoSendSecs` if longer), even with Undo Send off, and `outbox_send_now` can't
-  cut that short; the user can undo it from the Outbox meanwhile.
+  cut that short; the user can undo it from the Outbox meanwhile. A program may schedule a
+  message (`sendAt`), but only the user can send a scheduled message before its time.
+
+## Send later
+
+`Draft.sendAt` holds a message in the Outbox until that time (`check_draft` and
+`send_message` refuse, `invalid`, a time more than five minutes past or more than 366 days
+ahead). It waits at least the undo time, as any message does. The time is kept in the
+Outbox entry itself (`scheduled_for` in its JSON; older builds ignore it and send at
+`next_attempt_at` as before), and `OutboxEntry.scheduledFor` reports it while it waits.
+The message is built and signed when it is queued; the top-level `Date:` header is set to
+the time it actually goes on the first attempt, saved with the claim so a retry keeps it
+(S/MIME and OpenPGP sign the inner part, not that header). `outbox_send_now` sends it at
+once (from the app only), `outbox_edit` returns the draft with its `sendAt`, and
+`outbox_cancel` drops it. Mocky Mail has to be running at the time; a message whose time
+passed while it was closed goes when it next starts.
 
 ## Events
 

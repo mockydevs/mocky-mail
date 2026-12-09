@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useMailApi } from '../../api/MailApiContext';
 import { toAppError } from '../../api/errors';
 import type { AppError, Draft, MailApi, Settings } from '../../api/types';
+import { formatSendTime, nowSeconds } from '../../lib/format';
 import { useLoad } from '../../lib/useLoad';
 import { useTheme } from '../../theme/useTheme';
 import { useSendStatus } from '../outbox/useSendStatus';
@@ -66,7 +67,7 @@ export function ComposeWindow({ composeKey }: { composeKey: string }) {
 
   // Once it can no longer be undone (or it is on its way), the window's work is done.
   useEffect(() => {
-    if (sent && !undoing && phase !== 'scheduled' && phase !== 'failed') closeWindow();
+    if (sent && !undoing && phase !== 'scheduled' && phase !== 'later' && phase !== 'failed') closeWindow();
   }, [sent, undoing, phase]);
 
   if (load.status === 'loading' || accountsLoad.status === 'loading') {
@@ -99,6 +100,13 @@ export function ComposeWindow({ composeKey }: { composeKey: string }) {
             <p className="empty__title">Not sent</p>
             <p className="empty__text">{status.message} The message is in the Outbox.</p>
           </>
+        ) : status?.phase === 'later' ? (
+          <>
+            <p className="empty__title">Scheduled</p>
+            <p className="empty__text">
+              It sends {formatSendTime(status.at, nowSeconds())}. Change or cancel it in the Outbox.
+            </p>
+          </>
         ) : (
           <>
             <p className="empty__title">Sending…</p>
@@ -109,7 +117,7 @@ export function ComposeWindow({ composeKey }: { composeKey: string }) {
         )}
         {error && <p className="form-error">{error.message}</p>}
         <div className="splash__actions">
-          {status?.phase === 'scheduled' && (
+          {(status?.phase === 'scheduled' || status?.phase === 'later') && (
             <button
               type="button"
               className="btn btn--secondary"

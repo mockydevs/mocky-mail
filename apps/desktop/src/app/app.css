@@ -4555,6 +4555,14 @@ button.contact-row:hover,
   color: var(--faint);
 }
 
+/* Secondary text at the end of an item (a send later time). */
+.menu__hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .menu__item--danger {
   color: var(--error-text);
 }
@@ -6572,4 +6580,45 @@ button.contact-row:hover,
 .palette__empty {
   padding: 16px;
   color: var(--muted);
+}
+
+/* Saved replies: the compose picker. */
+.saved-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 50vh;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.saved-replies__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+.saved-replies__item:hover,
+.saved-replies__item:focus-visible {
+  background: var(--row-hover);
+}
+
+.saved-replies__name {
+  font-weight: 600;
+}
+
+.saved-replies__preview {
+  color: var(--muted);
+  font-size: 13px;
 }

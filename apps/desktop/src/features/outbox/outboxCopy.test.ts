@@ -17,6 +17,31 @@ describe('outboxCopy', () => {
     expect(copy.canSendNow && copy.canEdit && copy.canCancel).toBe(true);
   });
 
+  it('shows when a message sent later goes, and lets it go now, change or be cancelled', () => {
+    const at = NOW + 2 * 86_400;
+    const copy = outboxCopy(
+      entry({ state: 'queued', next_attempt_at: at, maybe_sent: false }, { scheduledFor: at }),
+      'Work',
+      NOW,
+      'UTC',
+    );
+    expect(copy.pill).toBe('Sends Sun 15 Nov at 06:55');
+    expect(copy.title).toBe(`Scheduled to send ${copy.pill.slice('Sends '.length)}`);
+    expect(copy.text).toContain('from the Work account');
+    expect(copy.tone).toBe('info');
+    expect(copy.canSendNow && copy.canEdit && copy.canCancel).toBe(true);
+    expect(copy.sendLabel).toBe('Send now');
+  });
+
+  it('treats a scheduled message that already failed once as a retry', () => {
+    const copy = outboxCopy(
+      entry({ state: 'queued', next_attempt_at: NOW + 30, maybe_sent: false }, { scheduledFor: NOW - 60, attempts: 1 }),
+      'Work',
+      NOW,
+    );
+    expect(copy.pill).toBe('Retrying in 30 s');
+  });
+
   it('counts down a retry, then shows a clock time for long waits', () => {
     const soon = entry({ state: 'queued', next_attempt_at: NOW + 12, maybe_sent: false }, { attempts: 2 });
     expect(outboxCopy(soon, 'Work', NOW).pill).toBe('Retrying in 12 s');

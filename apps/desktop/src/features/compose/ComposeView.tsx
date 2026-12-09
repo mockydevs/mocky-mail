@@ -15,7 +15,7 @@ import type {
   SignatureImage,
   SignatureSet,
 } from '../../api/types';
-import { formatBytes } from '../../lib/format';
+import { formatBytes, formatSendTime, nowSeconds } from '../../lib/format';
 import { useDebounced } from '../../lib/useDebounced';
 import { kindLabel, kindName, kindNoun } from '../security/securityText';
 import { Icon } from '../../ui/Icon';
@@ -25,9 +25,12 @@ import { RichEditorSlot, type EditorHandle } from './editor/loader';
 import { ContactCardDialog, ItemDialog, NameChooser, SymbolDialog } from './InsertDialogs';
 import { RecipientField } from './RecipientField';
 import { entryFor, parseRecipients, splitRecipients } from './recipients';
-import { htmlToPlainText, swapSignatureHtml, textToHtml } from './richText';
+import { htmlToPlainText, ownWords, swapSignatureHtml, textToHtml } from './richText';
+import { SavedReplyPicker, SaveReplyDialog } from './SavedReplyDialogs';
 import { signatureBlock, signatureFor, type ComposeKind } from './seed';
 import { MissingKeysDialog } from './MissingKeysDialog';
+import { SendLaterDialog } from './SendLaterDialog';
+import { sendLaterChoices } from './sendLater';
 import { kindFor, recipientAddresses, withoutRecipients, type AccountSecurity } from './security';
 
 const IMPORTANCE: readonly [Importance, string, string][] = [
@@ -70,6 +73,8 @@ interface Props {
   phone?: boolean;
   /** A window of its own: compose fills it. */
   standalone?: boolean;
+  /** The clock (Unix seconds), for Send later's times. */
+  now?: () => number;
 }
 
 /** Ask compose to close, then carry on with `then`. */
@@ -140,6 +145,7 @@ export function ComposeView({
   onPoppedOut,
   phone = false,
   standalone = false,
+  now = nowSeconds,
 }: Props) {
   const api = useMailApi();
   const id = useId();
@@ -157,11 +163,13 @@ export function ComposeView({
   const [error, setError] = useState<AppError | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | 'send' | 'save' | 'attach' | 'check' | 'popout'>(null);
+  /** The Send later dialog is open. */
+  const [pickingTime, setPickingTime] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [unsaved, setUnsaved] = useState(startsUnsaved);
   /** Where the shell wants to go once this message is saved or discarded. */
   const [afterClose, setAfterClose] = useState<(() => void) | null>(null);
-  const [inserting, setInserting] = useState<null | 'symbol' | 'contact' | 'item'>(null);
+  const [inserting, setInserting] = useState<null | 'symbol' | 'contact' | 'item' | 'saved-reply' | 'save-reply'>(null);
   /** Check Names: names still to pick a contact for, and whether Send waits on them. */
   const [choices, setChoices] = useState<Choice[]>([]);
   const [sendAfterChoices, setSendAfterChoices] = useState(false);
@@ -425,10 +433,9 @@ export function ComposeView({
    * "Name <address>"; a name with several matches asks which; anything else
    * is marked. With `thenSend`, the message goes once everything is resolved.
    */
-  const checkNames = (thenSend: boolean) => {
+  const checkNames = (thenSend: boolean, snapshot: Draft = draft) => {
     setError(null);
     setStatus(null);
-    const snapshot = draft;
     const fields = FIELDS.filter((f) => snapshot[f].trim() !== '');
     setBusy('check');
     Promise.all(fields.map((f) => api.resolveRecipients(snapshot[f]).then((r): [FieldName, RecipientCheck] => [f, r])))
@@ -481,17 +488,30 @@ export function ComposeView({
     }
   };
 
-  const send = (event: SyntheticEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  /** Send `d` (now, or at its `sendAt`), looking up typed names first. */
+  const sendDraft = (d: Draft) => {
     setError(null);
-    const empty = FIELDS.every((f) => parseRecipients(draft[f]).valid.length === 0 && parseRecipients(draft[f]).invalid.length === 0);
+    const empty = FIELDS.every((f) => parseRecipients(d[f]).valid.length === 0 && parseRecipients(d[f]).invalid.length === 0);
     // Names typed instead of addresses: look them up first.
-    if (!empty && FIELDS.some((f) => parseRecipients(draft[f]).invalid.length > 0)) {
-      checkNames(true);
+    if (!empty && FIELDS.some((f) => parseRecipients(d[f]).invalid.length > 0)) {
+      checkNames(true, d);
       return;
     }
-    sendNow(draft);
+    sendNow(d);
   };
+
+  const send = (event: SyntheticEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    sendDraft(draft);
+  };
+
+  /** Send later, at `at` (Unix seconds). */
+  const sendAt = (at: number) => {
+    const next = { ...draft, sendAt: at };
+    setDraft(next);
+    sendDraft(next);
+  };
+  const scheduled = draft.sendAt ?? null;
 
   /** Save and remember the saved copy's id, so the next save or send replaces it. */
   const saveNow = (): Promise<void> => {
@@ -767,6 +787,21 @@ export function ComposeView({
           >
             Item…
           </MenuItem>
+          <MenuSeparator />
+          <MenuItem
+            onSelect={() => {
+              setInserting('saved-reply');
+            }}
+          >
+            Saved reply…
+          </MenuItem>
+          <MenuItem
+            onSelect={() => {
+              setInserting('save-reply');
+            }}
+          >
+            Save as a saved reply…
+          </MenuItem>
         </MenuButton>
         <button
           type="button"
@@ -969,13 +1004,59 @@ export function ComposeView({
 
       <footer className="compose__foot">
         <button type="submit" className="btn btn--primary btn--large" disabled={busy !== null || loadingAttachments}>
-          <Icon name="sent" size={16} />
-          {busy === 'send' ? 'Sending' : 'Send'}
+          <Icon name={scheduled === null ? 'sent' : 'clock'} size={16} />
+          {scheduled === null ? (busy === 'send' ? 'Sending' : 'Send') : busy === 'send' ? 'Scheduling' : 'Schedule'}
         </button>
+        <MenuButton
+          label="Send later"
+          icon="clock"
+          className="btn btn--secondary btn--large"
+          align="left"
+          disabled={busy !== null || loadingAttachments}
+        >
+          <MenuGroup label="Send later">
+            {sendLaterChoices(new Date(now() * 1000)).map((choice) => (
+              <MenuItem
+                key={choice.id}
+                onSelect={() => {
+                  sendAt(choice.at);
+                }}
+              >
+                {choice.label} <span className="menu__hint">{formatSendTime(choice.at, now())}</span>
+              </MenuItem>
+            ))}
+          </MenuGroup>
+          <MenuSeparator />
+          <MenuItem
+            onSelect={() => {
+              setPickingTime(true);
+            }}
+          >
+            Pick a date and time…
+          </MenuItem>
+        </MenuButton>
         <button type="button" className="btn btn--secondary" disabled={busy !== null} onClick={save}>
           {busy === 'save' ? 'Saving' : 'Save draft'}
         </button>
-        {offlineNote && (
+        {scheduled !== null && (
+          <span className="compose__note">
+            <Icon name="clock" size={16} />
+            {scheduled > now()
+              ? `Sends ${formatSendTime(scheduled, now())}.`
+              : `It was to send ${formatSendTime(scheduled, now())}; that time has passed.`}
+            <button
+              type="button"
+              className="btn btn--link btn--small"
+              disabled={busy !== null}
+              onClick={() => {
+                setDraft((d) => ({ ...d, sendAt: null }));
+              }}
+            >
+              Send now instead
+            </button>
+          </span>
+        )}
+        {offlineNote && scheduled === null && (
           <span className="compose__note">
             <Icon name="clock" size={16} />
             No connection right now. It waits in the Outbox and sends by itself.
@@ -1016,6 +1097,63 @@ export function ComposeView({
             />
           );
         })()}
+
+      {inserting === 'saved-reply' && (
+        <SavedReplyPicker
+          onClose={() => {
+            setInserting(null);
+            editorRef.current?.focus();
+          }}
+          onPick={(reply) => {
+            setInserting(null);
+            setError(null);
+            api
+              .renderSavedReply(reply.id, { accountId: draft.accountId, to: draft.to, messageId: draft.replyToMessageId })
+              .then(
+                (filled) => {
+                  if (editorRef.current) editorRef.current.insertHtml(filled.html);
+                  else setDraft((d) => withBody(d, filled.html + htmlOf(d)));
+                  // A subject only where there is none yet.
+                  const subject = filled.subject;
+                  if (subject) setDraft((d) => (d.subject.trim() === '' ? { ...d, subject } : d));
+                },
+                (e: unknown) => {
+                  setError(toAppError(e));
+                },
+              );
+          }}
+        />
+      )}
+      {inserting === 'save-reply' && (
+        <SaveReplyDialog
+          subject={draft.subject}
+          hasWords={htmlToPlainText(ownWords(htmlOf(draft))).trim() !== '' || ownWords(htmlOf(draft)).includes('<img')}
+          onClose={() => {
+            setInserting(null);
+            editorRef.current?.focus();
+          }}
+          onSave={(name, withSubject) =>
+            api.saveSavedReply(null, name, ownWords(htmlOf(draft)), withSubject ? draft.subject : null).then(() => {
+              setInserting(null);
+              setStatus(`Saved as “${name.trim()}”. Find it under Insert › Saved reply.`);
+            })
+          }
+        />
+      )}
+
+      {pickingTime && (
+        <SendLaterDialog
+          initial={scheduled ?? sendLaterChoices(new Date(now() * 1000)).find((c) => c.id === 'tomorrow-morning')?.at ?? now() + 86_400}
+          now={now}
+          onClose={() => {
+            setPickingTime(false);
+          }}
+          onPick={(at) => {
+            setPickingTime(false);
+            sendAt(at);
+          }}
+        />
+      )}
 
       {missingAsk && (
         <MissingKeysDialog

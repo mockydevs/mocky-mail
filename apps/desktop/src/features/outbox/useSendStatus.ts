@@ -7,6 +7,8 @@ import { useMailEvent } from '../../lib/useEvent';
 export type SendStatus =
   /** Held for the undo window; `secs` is how long the window is. */
   | { phase: 'scheduled'; id: string; secs: number }
+  /** Send later: waits in the Outbox until `at` (Unix seconds). */
+  | { phase: 'later'; id: string; at: number }
   | { phase: 'sending' }
   | { phase: 'sent' }
   /** Not out yet (offline, or the server asked to wait); it retries by itself. */
@@ -26,6 +28,9 @@ export function sendStatusOf(entry: OutboxEntry): SendStatus {
     case 'sending':
       return { phase: 'sending' };
     case 'queued':
+      if (entry.scheduledFor != null && entry.attempts === 0 && !status.maybe_sent) {
+        return { phase: 'later', id: entry.id, at: entry.scheduledFor };
+      }
       // After a failed attempt it waits to retry.
       if (entry.attempts > 0 || status.maybe_sent) return { phase: 'waiting' };
       // Still inside the undo window it was queued with.
@@ -35,6 +40,13 @@ export function sendStatusOf(entry: OutboxEntry): SendStatus {
       return { phase: 'sending' };
   }
 }
+
+/**
+ * Nothing more to follow: out, failed, or scheduled for later (it may not go
+ * for hours; the Outbox shows it meanwhile).
+ */
+const done = (status: SendStatus): boolean =>
+  status.phase === 'sent' || status.phase === 'failed' || status.phase === 'later';
 
 /**
  * Follow one message from Send until it is actually out (or not), using the
@@ -62,7 +74,7 @@ export function useSendStatus(api: MailApi): {
     }
     const next = sendStatusOf(entry);
     setStatus(next);
-    setTracked(next.phase === 'sent' || next.phase === 'failed' ? null : { id: entry.id, lastState: entry.status.state });
+    setTracked(done(next) ? null : { id: entry.id, lastState: entry.status.state });
   });
 
   return {
@@ -70,7 +82,7 @@ export function useSendStatus(api: MailApi): {
     track: (entry) => {
       const first = sendStatusOf(entry);
       setStatus(first);
-      setTracked(first.phase === 'sent' || first.phase === 'failed' ? null : { id: entry.id, lastState: entry.status.state });
+      setTracked(done(first) ? null : { id: entry.id, lastState: entry.status.state });
     },
     clear: () => {
       setTracked(null);

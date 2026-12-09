@@ -308,7 +308,10 @@ pub mod tests {
                         json!({ "path": format!("{path}/quote.pdf"), "fileName": "quote.pdf", "mimeType": "application/pdf", "size": 900 }),
                     )
                 }
-                "send_message" if self.full => Ok(json!({ "id": "o1" })),
+                "send_message" if self.full => Ok(json!({
+                    "id": "o1",
+                    "scheduledFor": if args["draft"]["sendAt"].is_null() { Value::Null } else { json!(1_796_882_400) },
+                })),
                 "send_message" => Err(CallError::new(
                     "invalid",
                     "send_message changes things, and automation is set to read only.",

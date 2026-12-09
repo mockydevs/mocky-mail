@@ -138,6 +138,11 @@ export function createTauriMailApi(): MailApi {
     listSignatures: (accountId) => call('list_signatures', { accountId }),
     saveSignature: (accountId, id, name, html) => call('save_signature', { accountId, id, name, html }),
     deleteSignature: (accountId, id) => call('delete_signature', { accountId, id }),
+    listSavedReplies: () => call('list_saved_replies'),
+    saveSavedReply: (id, name, html, subject) => call('save_saved_reply', { id, name, html, subject }),
+    deleteSavedReply: (id) => call('delete_saved_reply', { id }),
+    renderSavedReply: (id, target) =>
+      call('render_saved_reply', { id, accountId: target.accountId ?? null, to: target.to ?? null, messageId: target.messageId ?? null }),
     setSignatureDefaults: (accountId, defaultNew, defaultReply) =>
       call('set_signature_defaults', { accountId, defaultNew, defaultReply }),
     setSignatureImage: (accountId, id) => call('set_signature_image', { accountId, id }),

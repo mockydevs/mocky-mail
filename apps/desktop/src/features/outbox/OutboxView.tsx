@@ -138,7 +138,7 @@ function OutboxDetail({
       <div className="reader__scroll">
         <section className={`banner banner--${copy.tone}`} role="status" aria-label="Delivery status">
           <div className="banner__main">
-            <Icon name={copy.tone === 'warn' ? 'clock' : 'alert'} size={20} />
+            <Icon name={copy.tone === 'warn' || entry.scheduledFor != null ? 'clock' : 'alert'} size={20} />
             <div className="banner__copy">
               <p className="banner__title">{copy.title}</p>
               <p className="banner__text">{copy.text}</p>

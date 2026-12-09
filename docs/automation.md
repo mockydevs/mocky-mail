@@ -48,7 +48,7 @@ mocky-mail attachment <message-id> 0    print the text of its first attachment (
 mocky-mail attachment <message-id> 0 --save ~/Downloads
 mocky-mail send --from don@example.com --to ann@example.com \
     --subject "Site visit" --body "See you at 10." [--cc …] [--bcc …] [--html page.html] \
-    [--attach quote.pdf --attach plan.png]
+    [--attach quote.pdf --attach plan.png] [--at 2026-12-10T09:00]
 mocky-mail commands                     every command the app allows now
 mocky-mail call get_message '{"id":"<message-id>","allowRemote":false}'
 mocky-mail mcp                          the MCP server (for AI tools)
@@ -108,8 +108,9 @@ assistants offer:
 | Keep a copy of an attachment and get its path | `download_attachment` (in Mocky Mail's cache folder, emptied when the app starts) | Read only |
 | Save an attachment to a folder | `save_attachment_to` | Full access |
 | List, read, write, change, send or delete drafts | `list_drafts`, `get_draft`, `create_draft`, `update_draft`, `send_draft`, `delete_draft` | `create`/`update`/`send`/`delete`: Full access |
-| Write and send a message | `send_email` | Full access |
-| Reply (or reply to all), forward | `reply_to_message`, `forward_message` (saved as a draft unless `send: true`) | Full access |
+| Write and send a message, now or later (`sendAt`) | `send_email` | Full access |
+| Reply (or reply to all), forward | `reply_to_message`, `forward_message` (saved as a draft unless `send: true`; `sendAt` sends it later) | Full access |
+| Use the saved replies | `list_saved_replies`, `render_saved_reply` (names filled in, for the body of a reply); `save_saved_reply`, `delete_saved_reply` | changes: Full access |
 | Attach files from this computer | `attachmentPaths` on the tools above (full paths), or `attach_file` for `send_message` and `save_draft` | Full access |
 | Labels | categories: `list_categories`, `save_category`, `set_categories` | changes: Full access |
 | Trash, restore, spam, archive | `move_messages` (target role `trash`, `inbox`, `archive`), `mark_junk` | Full access |

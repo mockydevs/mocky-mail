@@ -1,5 +1,5 @@
 import type { OutboxEntry } from '../../api/types';
-import { formatClock } from '../../lib/format';
+import { formatClock, formatSendTime } from '../../lib/format';
 
 export type Tone = 'warn' | 'info' | 'error' | 'ok';
 
@@ -50,6 +50,20 @@ export function outboxCopy(entry: OutboxEntry, accountLabel: string, now: number
           pill: 'Checking',
           title: 'Checking whether this was sent',
           text: 'Mocky Mail stopped while sending this message. It is checking your Sent folder first, so the message is never sent twice.',
+          canEdit: true,
+          canCancel: true,
+        };
+      }
+      // Send later, still waiting for the time the user chose.
+      if (entry.scheduledFor != null && entry.attempts === 0) {
+        const at = formatSendTime(entry.scheduledFor, now, timeZone);
+        return {
+          ...base,
+          tone: 'info',
+          pill: `Sends ${at}`,
+          title: `Scheduled to send ${at}`,
+          text: 'It waits on this device and sends by itself then, from the ' + accountLabel + ' account. Mocky Mail needs to be running at that time.',
+          canSendNow: true,
           canEdit: true,
           canCancel: true,
         };

@@ -106,6 +106,25 @@ export function formatLongDate(seconds: number | null, timeZone?: string): strin
   return `${d.weekday} ${d.day} ${d.monthName} ${d.year}, ${d.hour}:${d.minute}`;
 }
 
+/**
+ * When a message sent later goes, relative to `now` (Unix seconds): "today at
+ * 15:00", "tomorrow at 08:00", "Mon 14 Dec at 08:00", or with the year when
+ * it is another year.
+ */
+export function formatSendTime(seconds: number, now: number, timeZone?: string): string {
+  const date = toDate(seconds);
+  const nowDate = toDate(now);
+  if (!date || !nowDate) return '';
+  const d = partsIn(date, timeZone);
+  const n = partsIn(nowDate, timeZone);
+  const clock = `${d.hour}:${d.minute}`;
+  const days = dayNumber(d) - dayNumber(n);
+  if (days === 0) return `today at ${clock}`;
+  if (days === 1) return `tomorrow at ${clock}`;
+  const day = `${d.weekday} ${String(d.day)} ${d.monthName}`;
+  return d.year === n.year ? `${day} at ${clock}` : `${day} ${String(d.year)} at ${clock}`;
+}
+
 /** Clock time only: "10:02". */
 export function formatClock(seconds: number | null, timeZone?: string): string {
   const date = toDate(seconds);

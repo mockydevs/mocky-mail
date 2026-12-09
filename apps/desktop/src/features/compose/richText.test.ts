@@ -1,6 +1,6 @@
 import { MOCK_ACCOUNTS, MOCK_MESSAGES } from '../../api/mock/mockData';
 import type { Account, MessageDetail } from '../../api/types';
-import { htmlToPlainText, quotedOriginal, signatureBlock, signatureHtml, swapSignatureHtml, textToHtml } from './richText';
+import { htmlToPlainText, ownWords, quotedOriginal, signatureBlock, signatureHtml, swapSignatureHtml, textToHtml } from './richText';
 import { draftFromMessage, forwardDraft, replyDraft } from './seed';
 
 function byId(id: string): MessageDetail {
@@ -109,5 +109,25 @@ describe('signature in the HTML body', () => {
     expect(swapSignatureHtml(short, 'Don', null)).toBe(quote);
     const edited = body.replace('<p>Mocky</p>', '<p>Mocky Digital</p>');
     expect(swapSignatureHtml(edited, 'Don\nMocky', 'Don', 'short')).toBe(edited);
+  });
+});
+
+describe('ownWords', () => {
+  it('keeps what the user wrote, without the signature, the quote or trailing empty lines', () => {
+    const html =
+      '<p>Our prices start at KES 5,000.</p><p></p>' +
+      '<div data-mocky-signature="main"><p>--&nbsp;</p><p>Don</p></div>' +
+      '<div data-mocky-quote=""><p>On Fri, Ann wrote:</p><blockquote><p>How much?</p></blockquote></div><p> </p>';
+    expect(ownWords(html)).toBe('<p>Our prices start at KES 5,000.</p>');
+  });
+
+  it('is empty when nothing but a signature and a quote is there', () => {
+    expect(ownWords('<p></p><div data-mocky-signature=""><p>--&nbsp;</p><p>Don</p></div>')).toBe('');
+    expect(ownWords('')).toBe('');
+  });
+
+  it('keeps a picture on its own, and words after an empty line', () => {
+    expect(ownWords('<p><img src="data:image/png;base64,AA=="></p>')).toContain('<img');
+    expect(ownWords('<p>Hi</p><p></p><p>Bye</p>')).toBe('<p>Hi</p><p></p><p>Bye</p>');
   });
 });

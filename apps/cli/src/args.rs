@@ -81,6 +81,8 @@ pub enum Command {
         html: Option<PathBuf>,
         /// `--attach`: files to attach (repeatable).
         attach: Vec<PathBuf>,
+        /// `--at`: send later, at this date and time.
+        at: Option<String>,
     },
     /// `attachment <message-id> <index>`.
     Attachment {
@@ -123,6 +125,7 @@ const VALUED: &[&str] = &[
     "--body",
     "--html",
     "--attach",
+    "--at",
     "--save",
 ];
 
@@ -315,6 +318,7 @@ pub fn parse(arguments: &[String]) -> Result<(Options, Command), String> {
                     .into_iter()
                     .map(PathBuf::from)
                     .collect(),
+                at: words.take("--at"),
             }
         }
         "attachment" => {

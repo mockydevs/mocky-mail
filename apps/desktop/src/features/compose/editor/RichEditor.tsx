@@ -427,6 +427,9 @@ export function RichEditor({ label, value, onChange, onNormalize, focusOnOpen, h
       insertText: (text: string) => {
         editor.chain().focus().insertContent(text).run();
       },
+      insertHtml: (html: string) => {
+        editor.chain().focus().insertContent(html).run();
+      },
     }),
     [editor],
   );
