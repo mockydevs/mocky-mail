@@ -104,6 +104,60 @@ pub fn with_bcc_header(raw: &[u8], bcc: &[String]) -> Vec<u8> {
     out
 }
 
+/// A copy of a built message whose top-level `Date` header says `at` (Unix
+/// seconds, written in this computer's time zone): for a message sent later,
+/// so it is dated when it actually goes rather than when it was written. Only
+/// the message's own header block changes; the body, attached emails and any
+/// signature (which covers the body part, not these headers) stay as they
+/// are. A message without a `Date` header gets one.
+#[must_use]
+pub fn with_date(raw: &[u8], at: u64) -> Vec<u8> {
+    use chrono::TimeZone as _;
+    let Some(date) = i64::try_from(at)
+        .ok()
+        .and_then(|secs| chrono::Local.timestamp_opt(secs, 0).single())
+    else {
+        return raw.to_vec();
+    };
+    let header = format!("Date: {}\r\n", date.to_rfc2822());
+    // The header block ends at the first empty line.
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(raw.len(), |p| p.saturating_add(2));
+    let head = raw.get(..end).unwrap_or(raw);
+    let mut out = Vec::with_capacity(raw.len().saturating_add(header.len()));
+    let mut replaced = false;
+    let mut skipping = false;
+    for line in head.split_inclusive(|b| *b == b'\n') {
+        // A folded header carries on over lines that start with a space.
+        if skipping && line.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
+            continue;
+        }
+        skipping = false;
+        let is_date = line
+            .get(..5)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"date:"));
+        if is_date && !replaced {
+            out.extend_from_slice(header.as_bytes());
+            replaced = true;
+            skipping = true;
+        } else if is_date {
+            // A second Date header would be ambiguous: drop it.
+            skipping = true;
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    if !replaced {
+        let mut with = header.into_bytes();
+        with.extend_from_slice(&out);
+        out = with;
+    }
+    out.extend_from_slice(raw.get(end..).unwrap_or_default());
+    out
+}
+
 /// MIME type for a file name, from a short list of common types.
 #[must_use]
 pub fn mime_for_file_name(name: &str) -> &'static str {
@@ -559,6 +613,82 @@ mod tests {
             importance: Importance::Normal,
             read_receipt_to: None,
         }
+    }
+
+    /// The Date headers of a message, as parsed Unix seconds.
+    fn dates(raw: &[u8]) -> Vec<i64> {
+        let text = String::from_utf8_lossy(raw);
+        let head = text.split("\r\n\r\n").next().unwrap_or_default().to_owned();
+        let unfolded = head.replace("\r\n ", " ").replace("\r\n\t", " ");
+        unfolded
+            .split("\r\n")
+            .filter_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("date").then(|| {
+                    chrono::DateTime::parse_from_rfc2822(value.trim()).map_or(-1, |d| d.timestamp())
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sent_later_message_is_dated_when_it_goes() {
+        let built = build(&base()).unwrap();
+        assert_eq!(dates(&built.raw).len(), 1);
+        let dated = with_date(&built.raw, 1_796_800_000);
+        assert_eq!(dates(&dated), vec![1_796_800_000]);
+        // Everything but the Date header is as built: body, attachment and
+        // the other headers.
+        let body = |raw: &[u8]| {
+            let text = String::from_utf8_lossy(raw).into_owned();
+            text.split_once("\r\n\r\n")
+                .map(|(_, b)| b.to_owned())
+                .unwrap()
+        };
+        assert_eq!(body(&dated), body(&built.raw));
+        let text = String::from_utf8_lossy(&dated);
+        assert!(text.contains("Subject: Invoice INV-0144"));
+        assert!(text.contains("In-Reply-To: <q-1@client.example>"));
+        assert_eq!(text.matches("Message-ID:").count(), 1);
+    }
+
+    #[test]
+    fn only_the_outer_date_header_changes() {
+        // Folded and upper case, with look-alike headers, and a Date line in
+        // the body and in an attached email.
+        let raw = b"From: a@b.example\r\nDATE: Mon, 1 Jan 2024\r\n 10:00:00 +0000\r\nX-Date: keep\r\nDate-Sent: keep\r\nSubject: Hi\r\n\r\nDate: in the body\r\n\r\nDate: Tue, 2 Jan 2024 00:00:00 +0000\r\n";
+        let dated = with_date(raw, 1_700_000_000);
+        let text = String::from_utf8_lossy(&dated);
+        assert_eq!(dates(&dated), vec![1_700_000_000]);
+        assert!(!text.contains("10:00:00 +0000"), "{text}");
+        assert!(
+            text.contains(
+                "X-Date: keep\r\nDate-Sent: keep\r\nSubject: Hi\r\n\r\nDate: in the body"
+            )
+        );
+        assert!(text.ends_with("\r\n\r\nDate: Tue, 2 Jan 2024 00:00:00 +0000\r\n"));
+    }
+
+    #[test]
+    fn a_missing_or_doubled_date_header_ends_up_as_one() {
+        let none = with_date(b"Subject: Hi\r\n\r\nbody", 1_700_000_000);
+        assert_eq!(dates(&none), vec![1_700_000_000]);
+        assert!(String::from_utf8_lossy(&none).ends_with("Subject: Hi\r\n\r\nbody"));
+        let two = with_date(
+            b"Date: Mon, 1 Jan 2024 10:00:00 +0000\r\nDate: Tue, 2 Jan 2024 10:00:00 +0000\r\n\r\nx",
+            1_700_000_000,
+        );
+        assert_eq!(dates(&two), vec![1_700_000_000]);
+        // Headers only, no body.
+        let headers_only = with_date(
+            b"Date: Mon, 1 Jan 2024 10:00:00 +0000\r\nSubject: x",
+            1_700_000_000,
+        );
+        assert_eq!(dates(&headers_only), vec![1_700_000_000]);
+        assert!(String::from_utf8_lossy(&headers_only).ends_with("Subject: x"));
+        // A time that can't be written leaves the message as it was.
+        let raw = b"Date: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\nx";
+        assert_eq!(with_date(raw, u64::MAX), raw.to_vec());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { dayGroup, formatBytes, formatClock, formatListTime, formatLongDate } from './format';
+import { dayGroup, formatBytes, formatClock, formatListTime, formatLongDate, formatSendTime } from './format';
 
 const s = (iso: string) => Date.parse(iso) / 1000;
 
@@ -78,5 +78,25 @@ describe('dayGroup', () => {
     // 23:30 UTC on the 12th is already the 13th in Nairobi.
     expect(dayGroup(s('2026-11-12T23:30:00Z'), now, 'Africa/Nairobi')).toBe('Today');
     expect(dayGroup(null, now, 'UTC')).toBe('Earlier');
+  });
+});
+
+describe('formatSendTime', () => {
+  // Wednesday 9 December 2026, 10:00 in Nairobi.
+  const now = s('2026-12-09T07:00:00Z');
+  const zone = 'Africa/Nairobi';
+  it('says today, tomorrow, the day, or the year when it differs', () => {
+    expect(formatSendTime(s('2026-12-09T12:00:00Z'), now, zone)).toBe('today at 15:00');
+    expect(formatSendTime(s('2026-12-10T05:00:00Z'), now, zone)).toBe('tomorrow at 08:00');
+    expect(formatSendTime(s('2026-12-14T05:00:00Z'), now, zone)).toBe('Mon 14 Dec at 08:00');
+    expect(formatSendTime(s('2027-01-01T06:00:00Z'), now, zone)).toBe('Fri 1 Jan 2027 at 09:00');
+  });
+  it('counts days in the given time zone, not UTC', () => {
+    // 22:30 UTC on the 9th is already the 10th in Nairobi.
+    expect(formatSendTime(s('2026-12-09T22:30:00Z'), now, zone)).toBe('tomorrow at 01:30');
+    expect(formatSendTime(s('2026-12-09T22:30:00Z'), now, 'UTC')).toBe('today at 22:30');
+  });
+  it('is empty for a time it cannot show', () => {
+    expect(formatSendTime(Number.NaN, now)).toBe('');
   });
 });

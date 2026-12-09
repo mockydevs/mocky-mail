@@ -165,6 +165,11 @@ pub struct OutboxItem {
     pub attempts: u32,
     /// Current state.
     pub state: OutboxState,
+    /// Send later: the time the user chose. Its Date header is set to the
+    /// moment it actually goes. Missing for messages sent at once (and in
+    /// entries saved before 0.13.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<UnixSeconds>,
 }
 
 impl OutboxItem {
@@ -177,6 +182,7 @@ impl OutboxItem {
                 next_attempt_at: now,
                 maybe_sent: false,
             },
+            scheduled_for: None,
         }
     }
 
@@ -191,7 +197,46 @@ impl OutboxItem {
                 next_attempt_at: now.saturating_add(delay),
                 maybe_sent: false,
             },
+            scheduled_for: None,
         }
+    }
+
+    /// Send later: a message that waits until `at`, and at least `delay`
+    /// (the undo window) from `now` if `at` is sooner than that.
+    #[must_use]
+    pub const fn send_later(now: UnixSeconds, at: UnixSeconds, delay: UnixSeconds) -> Self {
+        let earliest = now.saturating_add(delay);
+        Self {
+            attempts: 0,
+            state: OutboxState::Queued {
+                next_attempt_at: if at > earliest { at } else { earliest },
+                maybe_sent: false,
+            },
+            scheduled_for: Some(at),
+        }
+    }
+
+    /// Send later and still waiting for its time: queued, never tried, and
+    /// not sent early with "Send now". The time it waits for, if so.
+    #[must_use]
+    pub const fn waiting_for_time(&self) -> Option<UnixSeconds> {
+        match (self.scheduled_for, &self.state) {
+            (
+                Some(at),
+                OutboxState::Queued {
+                    next_attempt_at,
+                    maybe_sent: false,
+                },
+            ) if self.attempts == 0 && *next_attempt_at == at => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Whether the next attempt is the first for a send-later message, whose
+    /// Date header should then be set to the time it actually goes.
+    #[must_use]
+    pub const fn needs_send_date(&self) -> bool {
+        self.scheduled_for.is_some() && self.attempts == 0
     }
 
     fn refuse(&self, action: &'static str) -> TransitionError {
@@ -349,6 +394,7 @@ impl OutboxItem {
                 reason: FailureReason::Unconfirmed,
                 message: "This message's saved delivery state was damaged, so it may or may not have been sent.".to_owned(),
             },
+            scheduled_for: None,
         }
     }
 
@@ -417,6 +463,81 @@ mod tests {
             })
         ));
         assert!(item.cancel().is_ok());
+    }
+
+    #[test]
+    fn send_later_waits_for_its_time_and_dates_itself_on_the_first_try() {
+        let mut item = OutboxItem::send_later(1_000, 9_000, 5);
+        assert_eq!(item.waiting_for_time(), Some(9_000));
+        assert!(!item.is_due(8_999));
+        assert!(item.is_due(9_000));
+        assert!(item.needs_send_date());
+        item.begin_send(9_000).unwrap();
+        // The second try keeps the Date set on the first.
+        assert!(!item.needs_send_date());
+        item.finish(
+            SendOutcome::Transient("offline".into()),
+            9_001,
+            &RetryPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(item.waiting_for_time(), None);
+        assert!(!item.needs_send_date());
+        assert_eq!(item.scheduled_for, Some(9_000));
+    }
+
+    #[test]
+    fn send_later_sooner_than_the_undo_window_still_waits_the_window() {
+        let item = OutboxItem::send_later(1_000, 1_002, 10);
+        assert!(!item.is_due(1_009));
+        assert!(item.is_due(1_010));
+        // It isn't waiting for the time any more, only for the undo window.
+        assert_eq!(item.waiting_for_time(), None);
+        // A time already past (the clock moved on while composing).
+        let late = OutboxItem::send_later(1_000, 900, 5);
+        assert!(late.is_due(1_005));
+        assert_eq!(late.waiting_for_time(), None);
+        assert!(late.needs_send_date());
+        // Far in the future doesn't overflow.
+        let far = OutboxItem::send_later(UnixSeconds::MAX - 1, UnixSeconds::MAX, 10);
+        assert!(!far.is_due(UnixSeconds::MAX - 1));
+    }
+
+    #[test]
+    fn send_now_on_a_send_later_message_sends_it_now_with_todays_date() {
+        let mut item = OutboxItem::send_later(1_000, 9_000, 5);
+        item.send_now(2_000).unwrap();
+        assert!(item.is_due(2_000));
+        assert_eq!(item.waiting_for_time(), None);
+        assert!(item.needs_send_date());
+        // Cancelled like any queued message.
+        let mut other = OutboxItem::send_later(1_000, 9_000, 5);
+        assert!(other.cancel().is_ok());
+        assert_eq!(other.waiting_for_time(), None);
+    }
+
+    #[test]
+    fn send_later_survives_a_restart_mid_send_and_old_saved_entries() {
+        let mut item = OutboxItem::send_later(1_000, 9_000, 5);
+        item.begin_send(9_000).unwrap();
+        assert!(item.recover_after_restart(9_010));
+        assert_eq!(item.scheduled_for, Some(9_000));
+        assert_eq!(item.attempts, 0);
+        // Checking Sent first: not "waiting for its time".
+        assert_eq!(item.waiting_for_time(), None);
+        // Entries saved before send later existed have no such field...
+        let old: OutboxItem = serde_json::from_str(
+            r#"{"attempts":0,"state":{"state":"queued","next_attempt_at":5,"maybe_sent":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.scheduled_for, None);
+        // ...and a plain message doesn't write one, so an older version reads it.
+        let json = serde_json::to_string(&OutboxItem::new(5)).unwrap();
+        assert!(!json.contains("scheduled_for"), "{json}");
+        let later = OutboxItem::send_later(1, 100, 5);
+        let back: OutboxItem =
+            serde_json::from_str(&serde_json::to_string(&later).unwrap()).unwrap();
+        assert_eq!(back, later);
     }
 
     use super::*;
@@ -675,6 +796,7 @@ mod tests {
                 reason: FailureReason::TooLarge,
                 message: "too big".into(),
             },
+            scheduled_for: None,
         };
         let json = serde_json::to_string(&item).unwrap();
         assert!(json.contains(r#""state":"failed""#));

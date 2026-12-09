@@ -713,6 +713,37 @@ export interface Signature {
 /** One of an account's signatures. */
 export type NamedSignature = Signature & { id: string; name: string };
 
+/**
+ * Words the user sends again and again, kept once (one list for every
+ * account). The words may hold placeholders such as {first_name}, which
+ * renderSavedReply fills in.
+ */
+export interface SavedReply {
+  id: string;
+  name: string;
+  /** Used when the message has no subject yet. */
+  subject: string | null;
+  /** Cleaned like incoming mail. */
+  html: string;
+  text: string;
+  /** Last changed, Unix seconds. */
+  updatedAt: number;
+}
+
+/** A saved reply with its placeholders filled in. */
+export interface RenderedReply {
+  subject: string | null;
+  html: string;
+  text: string;
+}
+
+/** Who a saved reply is for: what is typed in To, or the message being answered. */
+export interface SavedReplyTarget {
+  accountId?: string | null;
+  to?: string | null;
+  messageId?: string | null;
+}
+
 /** An account's signatures, and which ones new messages and replies start with. */
 export interface SignatureSet {
   items: NamedSignature[];
@@ -755,6 +786,11 @@ export interface Draft {
    * message's messageIdHeader when continuing a draft from Drafts.
    */
   draftMessageId: string | null;
+  /**
+   * Send later: when to send it, Unix seconds (from now to a year ahead).
+   * Missing or null: send at once (after Undo Send's wait).
+   */
+  sendAt?: number | null;
 }
 
 export interface DraftSaved {
@@ -780,6 +816,11 @@ export interface OutboxEntry {
   status: OutboxState;
   /** 0..1 while sending, else null. */
   progress: number | null;
+  /**
+   * Send later, still waiting for its time: that time (Unix seconds). Null
+   * for a message sent at once, sent early with Send now, or being retried.
+   */
+  scheduledFor?: number | null;
 }
 
 export type ThemeSetting = 'system' | 'light' | 'dark';
@@ -1140,6 +1181,13 @@ export interface MailApi {
   /** Create (`id` null) or change a signature's name and words (pasted HTML or typed). Keeps its picture. */
   saveSignature(accountId: string, id: string | null, name: string, html: string): Promise<SignatureSet>;
   deleteSignature(accountId: string, id: string): Promise<SignatureSet>;
+  /** Saved replies, by name. */
+  listSavedReplies(): Promise<SavedReply[]>;
+  /** Create (id null) or change a saved reply; the list as stored. */
+  saveSavedReply(id: string | null, name: string, html: string, subject: string | null): Promise<SavedReply[]>;
+  deleteSavedReply(id: string): Promise<SavedReply[]>;
+  /** A saved reply with its placeholders filled in for `target`. */
+  renderSavedReply(id: string, target: SavedReplyTarget): Promise<RenderedReply>;
   setSignatureDefaults(accountId: string, defaultNew: string | null, defaultReply: string | null): Promise<SignatureSet>;
   /** Choose a picture (PNG, JPG or GIF, up to 1 MB) for a signature; null if cancelled. */
   setSignatureImage(accountId: string, id: string): Promise<SignatureSet | null>;

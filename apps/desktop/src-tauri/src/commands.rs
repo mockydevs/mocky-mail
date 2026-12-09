@@ -1117,6 +1117,47 @@ pub fn delete_signature(
     mail_app::signatures::delete_signature(&ctx, account_id, id)
 }
 
+/// `list_saved_replies`: every saved reply, by name.
+#[tauri::command]
+pub fn list_saved_replies(
+    ctx: State<'_, Ctx>,
+) -> AppResult<Vec<mail_app::saved_replies::SavedReply>> {
+    mail_app::saved_replies::list_saved_replies(&ctx)
+}
+
+/// `save_saved_reply`: create (`id` null) or change a saved reply.
+#[tauri::command]
+pub fn save_saved_reply(
+    ctx: State<'_, Ctx>,
+    id: Option<String>,
+    name: String,
+    html: String,
+    subject: Option<String>,
+) -> AppResult<Vec<mail_app::saved_replies::SavedReply>> {
+    mail_app::saved_replies::save_saved_reply(&ctx, id, name, html, subject)
+}
+
+/// `delete_saved_reply`: remove one.
+#[tauri::command]
+pub fn delete_saved_reply(
+    ctx: State<'_, Ctx>,
+    id: String,
+) -> AppResult<Vec<mail_app::saved_replies::SavedReply>> {
+    mail_app::saved_replies::delete_saved_reply(&ctx, id)
+}
+
+/// `render_saved_reply`: a saved reply with its placeholders filled in.
+#[tauri::command]
+pub fn render_saved_reply(
+    ctx: State<'_, Ctx>,
+    id: String,
+    account_id: Option<String>,
+    to: Option<String>,
+    message_id: Option<String>,
+) -> AppResult<mail_app::saved_replies::RenderedReply> {
+    mail_app::saved_replies::render_saved_reply(&ctx, id, account_id, to, message_id)
+}
+
 /// `set_signature_defaults`: which signature new messages, and which
 /// replies and forwards, start with (null: none).
 #[tauri::command]

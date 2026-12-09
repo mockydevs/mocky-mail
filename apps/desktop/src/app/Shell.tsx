@@ -64,7 +64,7 @@ import { ruleFromMessages } from '../features/rules/ruleText';
 import { SearchStrip, useParsedSearch } from '../features/search/SearchStrip';
 import { HelpSheet } from '../features/shortcuts/HelpSheet';
 import { shortcutFor, type ShortcutAction } from '../features/shortcuts/shortcuts';
-import { nowSeconds } from '../lib/format';
+import { formatSendTime, nowSeconds } from '../lib/format';
 import { useMailEvent } from '../lib/useEvent';
 import { useWakeSync } from '../lib/useWakeSync';
 import { UpdateBanner } from '../features/updates/UpdateBanner';
@@ -98,7 +98,7 @@ const screenLoading = (
 );
 
 /** The toast for a message the user just sent, if one is being followed. */
-function sendNoticeOf(status: SendStatus | null, undo: (id: string) => void): Notice | null {
+function sendNoticeOf(status: SendStatus | null, undo: (id: string) => void, now: number): Notice | null {
   switch (status?.phase) {
     case undefined:
       return null;
@@ -108,6 +108,18 @@ function sendNoticeOf(status: SendStatus | null, undo: (id: string) => void): No
         title: 'Sending…',
         text: `You have ${String(status.secs)} seconds to undo.`,
         sticky: true,
+        action: {
+          label: 'Undo',
+          run: () => {
+            undo(status.id);
+          },
+        },
+      };
+    case 'later':
+      return {
+        tone: 'info',
+        title: 'Scheduled',
+        text: `It sends ${formatSendTime(status.at, now)}. Change or cancel it in the Outbox.`,
         action: {
           label: 'Undo',
           run: () => {
@@ -244,11 +256,11 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
       },
     );
   };
-  const sendNotice = sendNoticeOf(sending.status, undoSend);
+  const sendNotice = sendNoticeOf(sending.status, undoSend, now());
   const clearSending = sending.clear;
   const sendPhase = sending.status?.phase;
   useEffect(() => {
-    if (sendPhase !== 'sent' && sendPhase !== 'waiting') return;
+    if (sendPhase !== 'sent' && sendPhase !== 'waiting' && sendPhase !== 'later') return;
     const timer = window.setTimeout(clearSending, NOTICE_MS);
     return () => {
       window.clearTimeout(timer);
@@ -1046,6 +1058,7 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
     case 'compose':
       main = (
         <ComposeView
+          now={now}
           key={JSON.stringify(screen.draft)}
           initial={screen.draft}
           attachmentsFrom={screen.attachmentsFrom}

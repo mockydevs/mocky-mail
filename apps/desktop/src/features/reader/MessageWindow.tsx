@@ -118,6 +118,7 @@ export function MessageWindow({ messageId, now = nowSeconds }: { messageId: stri
       <div className="app app--window">
         <main className="panes panes--window">
           <ComposeView
+            now={now}
             key={JSON.stringify(writing.draft)}
             initial={writing.draft}
             attachmentsFrom={writing.attachmentsFrom}

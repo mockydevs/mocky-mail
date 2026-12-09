@@ -196,6 +196,7 @@ fn blank(account_id: String) -> Draft {
         sign: None,
         encrypt: None,
         security_kind: None,
+        send_at: None,
     }
 }
 
@@ -444,11 +445,58 @@ pub async fn delete_draft(ctx: &Ctx, id: String) -> AppResult<()> {
     )
 }
 
+/// A send-later time as an assistant writes it: an ISO 8601 date and time
+/// with a zone (`2026-12-10T09:00:00+03:00`, `…Z`), one without (taken as
+/// this computer's local time, `2026-12-10T09:00` or `2026-12-10 09:00:00`),
+/// or Unix seconds. Whether the time is sensible is checked when it is sent.
+///
+/// # Errors
+/// `invalid` when the text is none of these.
+pub fn parse_send_at(text: &str) -> AppResult<u64> {
+    use chrono::TimeZone as _;
+    let text = text.trim();
+    let invalid = || {
+        AppError::invalid(format!(
+            "sendAt \"{text}\" isn't a date and time. Write it like 2026-12-10T09:00:00+03:00, or 2026-12-10T09:00 for this computer's time zone."
+        ))
+    };
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse().map_err(|_| invalid());
+    }
+    let seconds = if let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) {
+        at.timestamp()
+    } else {
+        let local = [
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%dT%H:%M",
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+        ]
+        .iter()
+        .find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok())
+        .ok_or_else(invalid)?;
+        // A time that a clock change skips or repeats: the earlier reading.
+        chrono::Local
+            .from_local_datetime(&local)
+            .earliest()
+            .ok_or_else(invalid)?
+            .timestamp()
+    };
+    u64::try_from(seconds).map_err(|_| invalid())
+}
+
+fn send_time(send_at: Option<String>) -> AppResult<Option<u64>> {
+    send_at.as_deref().map(parse_send_at).transpose()
+}
+
 /// `send_draft`: send a saved draft as it is, through the Outbox (Undo
-/// Send applies); the saved copy is removed once it is queued.
-pub async fn send_draft(ctx: &Ctx, id: String) -> AppResult<OutboxDto> {
+/// Send applies), now or at `send_at`; the saved copy is removed once it is
+/// queued.
+pub async fn send_draft(ctx: &Ctx, id: String, send_at: Option<String>) -> AppResult<OutboxDto> {
+    let at = send_time(send_at)?;
     let found = find_draft(ctx, &id).await?;
-    let draft = outbox::draft_from_saved(ctx, &found).await?;
+    let mut draft = outbox::draft_from_saved(ctx, &found).await?;
+    draft.send_at = at;
     Box::pin(outbox::send_message(ctx, draft)).await
 }
 
@@ -467,7 +515,9 @@ pub async fn send_email(
     html: Option<String>,
     attachment_paths: Option<Vec<String>>,
     signature: Option<bool>,
+    send_at: Option<String>,
 ) -> AppResult<OutboxDto> {
+    let at = send_time(send_at)?;
     let account = account_for(ctx, from.as_deref())?;
     let mut draft = blank(account.id.clone());
     draft.to = addresses("To", Some(to))?;
@@ -480,6 +530,7 @@ pub async fn send_email(
     let block = signature_block(ctx, &account.id, false, signature)?;
     (draft.body_text, draft.body_html) = bodies(&body, html.as_deref(), &block, "", None);
     draft.attachments = attach_paths(ctx, attachment_paths).await?;
+    draft.send_at = at;
     Box::pin(outbox::send_message(ctx, draft)).await
 }
 
@@ -533,7 +584,7 @@ async fn finish(
     send: bool,
     skipped_attachments: Vec<String>,
 ) -> AppResult<ComposeResult> {
-    if send {
+    if send || draft.send_at.is_some() {
         if draft.to.trim().is_empty() && draft.cc.trim().is_empty() && draft.bcc.trim().is_empty() {
             return Err(AppError::invalid("Say who the message is to."));
         }
@@ -568,7 +619,9 @@ pub async fn reply_to_message(
     quote: Option<bool>,
     signature: Option<bool>,
     send: Option<bool>,
+    send_at: Option<String>,
 ) -> AppResult<ComposeResult> {
+    let at = send_time(send_at)?;
     let source = original(ctx, &id).await?;
     let stored = &source.stored;
     let account = ctx.state.store.get_account(&stored.item.account_id)?;
@@ -598,6 +651,7 @@ pub async fn reply_to_message(
     draft.in_reply_to = in_reply_to;
     draft.references = references;
     draft.reply_to_message_id = Some(stored.item.id.clone());
+    draft.send_at = at;
     let author = stored.item.from.as_ref().map_or_else(
         || "someone".to_owned(),
         |f| f.name.clone().unwrap_or_else(|| f.address.clone()),
@@ -654,11 +708,14 @@ pub async fn forward_message(
     include_attachments: Option<bool>,
     signature: Option<bool>,
     send: Option<bool>,
+    send_at: Option<String>,
 ) -> AppResult<ComposeResult> {
+    let at = send_time(send_at)?;
     let source = original(ctx, &id).await?;
     let stored = &source.stored;
     let account = ctx.state.store.get_account(&stored.item.account_id)?;
     let mut draft = blank(account.id.clone());
+    draft.send_at = at;
     draft.to = addresses("To", Some(to))?;
     draft.cc = addresses("Cc", cc)?;
     draft.bcc = addresses("Bcc", bcc)?;
@@ -912,6 +969,7 @@ pub(crate) mod tests {
             None,
             None,
             Some(true),
+            None,
         ))
         .await
         .unwrap();
@@ -947,10 +1005,158 @@ pub(crate) mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .unwrap();
         assert_eq!(queued_at(&f.ctx, &sent.id).0, 5);
+    }
+
+    #[test]
+    fn send_later_times_are_read_as_assistants_write_them() {
+        use chrono::TimeZone as _;
+        assert_eq!(parse_send_at("1796800000").unwrap(), 1_796_800_000);
+        assert_eq!(
+            parse_send_at("2026-12-10T09:00:00+03:00").unwrap(),
+            1_796_882_400
+        );
+        assert_eq!(
+            parse_send_at(" 2026-12-10T06:00:00Z ").unwrap(),
+            1_796_882_400
+        );
+        // Without a zone: this computer's time.
+        let local = chrono::Local
+            .with_ymd_and_hms(2026, 12, 10, 9, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp();
+        let local = u64::try_from(local).unwrap();
+        for text in [
+            "2026-12-10T09:00",
+            "2026-12-10T09:00:00",
+            "2026-12-10 09:00",
+            "2026-12-10 09:00:00",
+        ] {
+            assert_eq!(parse_send_at(text).unwrap(), local, "{text}");
+        }
+        for bad in [
+            "",
+            "tomorrow morning",
+            "2026-13-40T09:00",
+            "1960-01-01T00:00:00Z",
+            "-5",
+            "99999999999999999999999",
+        ] {
+            let error = parse_send_at(bad).unwrap_err();
+            assert_eq!(error.kind, "invalid", "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_assistant_can_schedule_a_message_a_reply_and_a_saved_draft() {
+        let f = fixture();
+        let program = f.ctx.for_automation();
+        let at = crate::state::now() + 86_400;
+        let sent = send_email(
+            &program,
+            None,
+            "ann@client.example".into(),
+            None,
+            None,
+            "Tomorrow".into(),
+            "Hi".into(),
+            None,
+            None,
+            None,
+            Some(at.to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            queued_at(&f.ctx, &sent.id).0,
+            at - sent_created(&f.ctx, &sent.id)
+        );
+        // A reply with a time is sent, even without send: true.
+        let replied = Box::pin(reply_to_message(
+            &program,
+            f.message.clone(),
+            "Will do.".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(at.to_string()),
+        ))
+        .await
+        .unwrap();
+        assert!(replied.draft.is_none());
+        let queued = replied.queued.unwrap();
+        assert_eq!(
+            serde_json::to_value(&queued).unwrap()["scheduledFor"],
+            json!(at)
+        );
+        let draft = send_draft(&program, f.draft.clone(), Some(at.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&draft).unwrap()["scheduledFor"],
+            json!(at)
+        );
+        assert_eq!(f.ctx.state.store.list_outbox().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_bad_or_passed_time_from_an_assistant_sends_nothing() {
+        let f = fixture();
+        for when in ["next week".to_owned(), "2020-01-01T09:00:00Z".to_owned()] {
+            let error = send_email(
+                &f.ctx,
+                None,
+                "ann@client.example".into(),
+                None,
+                None,
+                "x".into(),
+                "y".into(),
+                None,
+                None,
+                None,
+                Some(when.clone()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind, "invalid", "{when}");
+            let forward = Box::pin(forward_message(
+                &f.ctx,
+                f.message.clone(),
+                "peter@client.example".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(false),
+                None,
+                None,
+                Some(when),
+            ))
+            .await;
+            assert_eq!(forward.err().map(|e| e.kind), Some("invalid"));
+        }
+        assert!(f.ctx.state.store.list_outbox().unwrap().is_empty());
+        // The draft is still in Drafts: nothing was sent from it.
+        assert!(
+            send_draft(&f.ctx, f.draft.clone(), Some("soon".into()))
+                .await
+                .is_err()
+        );
+        assert!(get_draft(&f.ctx, f.draft.clone()).await.is_ok());
+    }
+
+    fn sent_created(ctx: &Ctx, id: &str) -> u64 {
+        ctx.state.store.get_outbox(id).unwrap().entry.created_at
     }
 
     #[tokio::test]
@@ -968,6 +1174,7 @@ pub(crate) mod tests {
             None,
             None,
             Some(true),
+            None,
         ))
         .await
         .unwrap();
@@ -993,6 +1200,7 @@ pub(crate) mod tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert_eq!(none.err().map(|e| e.kind), Some("invalid"));
@@ -1007,6 +1215,7 @@ pub(crate) mod tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert_eq!(unknown.err().map(|e| e.kind), Some("invalid"));
@@ -1018,6 +1227,7 @@ pub(crate) mod tests {
             None,
             "x".into(),
             "y".into(),
+            None,
             None,
             None,
             None,
@@ -1041,7 +1251,7 @@ pub(crate) mod tests {
         assert_eq!(listed.total, 1);
         assert_eq!(listed.items[0].id, f.draft);
         // Sending it queues it.
-        let queued = send_draft(&f.ctx, f.draft.clone()).await.unwrap();
+        let queued = send_draft(&f.ctx, f.draft.clone(), None).await.unwrap();
         assert!(
             queued_at(&f.ctx, &queued.id)
                 .1

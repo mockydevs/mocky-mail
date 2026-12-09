@@ -36,8 +36,10 @@ Commands:
   search <query> [--limit N]   Search every account.
   read <message-id>            Show a message.
   send --from ACCOUNT --to ADDRESSES --subject TEXT --body TEXT
-       [--cc ADDRESSES] [--bcc ADDRESSES] [--html FILE] [--attach FILE]...
+       [--cc ADDRESSES] [--bcc ADDRESSES] [--html FILE] [--attach FILE]... [--at TIME]
                                Send a message (goes through the Outbox, Undo Send applies).
+                               --at sends it later, e.g. --at 2026-12-10T09:00 (this
+                               computer's time) or 2026-12-10T09:00:00+03:00.
   attachment <message-id> <n> [--save PATH]
                                Print the text of a message's attachment n (0 for the
                                first: PDF, Word, Excel, PowerPoint, text), or save it.
@@ -194,6 +196,7 @@ pub async fn execute<C: Channel>(
             body,
             html,
             attach,
+            at,
         } => {
             let account = account_id(channel, &from).await?;
             // The app reads the files: give it full paths, as here.
@@ -232,11 +235,21 @@ pub async fn execute<C: Channel>(
                 "references": [],
                 "attachments": attachments,
                 "replyToMessageId": null,
+                "sendAt": at,
             });
             let queued = channel
                 .call("send_message", json!({ "draft": draft }))
                 .await?;
-            Ok(print(&queued, |_| "Queued in the Outbox.".to_owned()))
+            Ok(if options.json {
+                serde_json::to_string_pretty(&queued).unwrap_or_default()
+            } else if queued.get("scheduledFor").is_some_and(Value::is_u64) {
+                format!(
+                    "Scheduled in the Outbox; it sends at {}.",
+                    at.as_deref().unwrap_or("the time you chose")
+                )
+            } else {
+                "Queued in the Outbox.".to_owned()
+            })
         }
         Command::Attachment { id, index, save } => {
             if let Some(path) = save {
@@ -356,6 +369,7 @@ mod tests {
                 body: "Hello".into(),
                 html: None,
                 attach: vec![PathBuf::from("quote.pdf")],
+                at: None,
             },
         )
         .await
@@ -371,6 +385,34 @@ mod tests {
         assert_eq!(args["draft"]["bodyText"], "Hello");
         assert_eq!(args["draft"]["references"], json!([]));
         assert_eq!(args["draft"]["attachments"][0]["fileName"], "quote.pdf");
+        assert!(args["draft"]["sendAt"].is_null());
+    }
+
+    #[tokio::test]
+    async fn send_at_a_time_passes_it_on_and_says_when() {
+        let mut fake = Fake::new();
+        let options = Options::default();
+        let shown = execute(
+            &mut fake,
+            &options,
+            Command::Send {
+                from: "don@mocky.co.ke".into(),
+                to: "ann@example.com".into(),
+                cc: String::new(),
+                bcc: String::new(),
+                subject: "Hi".into(),
+                body: "Hello".into(),
+                html: None,
+                attach: vec![],
+                at: Some("2026-12-10T09:00".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let (name, args) = fake.calls.last().cloned().unwrap();
+        assert_eq!(name, "send_message");
+        assert_eq!(args["draft"]["sendAt"], "2026-12-10T09:00");
+        assert!(shown.contains("sends at 2026-12-10T09:00"), "{shown}");
     }
 
     #[tokio::test]

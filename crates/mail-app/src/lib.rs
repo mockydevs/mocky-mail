@@ -49,6 +49,7 @@ pub mod read_receipts;
 pub mod registry;
 pub mod reminders;
 pub mod rules;
+pub mod saved_replies;
 pub mod security;
 pub mod server_rules;
 pub mod settings;

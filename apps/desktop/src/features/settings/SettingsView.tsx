@@ -14,6 +14,7 @@ import { reminderText } from '../calendar/calendarTime';
 import { OutOfOffice } from './OutOfOffice';
 import { playChime } from '../notifications/chime';
 import { accountErrorCopy } from '../accounts/providers';
+import { SavedReplies } from './SavedReplies';
 import { SignatureEditor } from './SignatureEditor';
 import { SecuritySection } from '../security/SecuritySection';
 import { ImportExportSection } from '../files/ImportExportSection';
@@ -64,6 +65,7 @@ export const SETTINGS_SECTIONS = [
   ['reading', 'Reading'],
   ['checking', 'Checking for mail'],
   ['sending', 'Sending'],
+  ['saved-replies', 'Saved replies'],
   ['notifications', 'Notifications'],
   ['security', 'Security'],
   ['replies', 'Automatic replies'],
@@ -356,6 +358,8 @@ export function SettingsView({
             </label>
             <p className="form-hint">After you tap Send, you have this long to take a message back.</p>
           </fieldset>
+
+          <SavedReplies />
 
           <fieldset className="settings__group" data-section="notifications">
             <legend className="settings__legend">Notifications</legend>

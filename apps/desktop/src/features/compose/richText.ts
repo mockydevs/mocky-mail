@@ -177,6 +177,21 @@ export function signatureHtml(text: string, id: string | null = null): string {
   return `<div ${SIGNATURE_ATTR}="${escapeHtml(id ?? '')}"><p>--&nbsp;</p>${words.join('')}</div>`;
 }
 
+/**
+ * The words the user wrote in the body: without the signature block and the
+ * quoted original, and without empty paragraphs left at the end.
+ */
+export function ownWords(html: string): string {
+  const body = parse(html);
+  for (const block of [...body.querySelectorAll(`[${SIGNATURE_ATTR}], [${QUOTE_ATTR}]`)]) block.remove();
+  let last = body.lastElementChild;
+  while (last?.tagName === 'P' && last.textContent.trim() === '' && !last.querySelector('img')) {
+    last.remove();
+    last = body.lastElementChild;
+  }
+  return serialize(body).trim();
+}
+
 function serialize(body: HTMLElement): string {
   return body.innerHTML;
 }

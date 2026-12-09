@@ -1,5 +1,7 @@
 import { appError, MailError, toAppError } from '../errors';
 import { addressOf, isPlausibleAddress, parseRecipients, splitRecipients } from '../../features/compose/recipients';
+import { MAX_SEND_LATER_SECS, SEND_LATER_GRACE_SECS } from '../../features/compose/sendLater';
+import { fillPlaceholders, MOCK_SAVED_REPLIES, splitName } from './mockSavedReplies';
 import type {
   Account,
   AddressBookStatus,
@@ -22,6 +24,7 @@ import type {
   AppError,
   Draft,
   Signature,
+  SavedReply,
   SignatureSet,
   UpdateInfo,
   DraftAttachment,
@@ -83,6 +86,8 @@ export interface MockOptions {
   signatures?: Record<string, Signature>;
   /** Full signature sets by account id; wins over `signatures`. */
   signatureSets?: Record<string, SignatureSet>;
+  /** Saved replies; default: two samples. */
+  savedReplies?: SavedReply[];
   /** Saved contacts. */
   contacts?: Contact[];
   /** Calendars; default: sample calendars for the sample accounts. */
@@ -353,6 +358,9 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
   const answeredReceipts: { messageId: string; send: boolean }[] = [];
   /** Drafts waiting for their compose window to take them, by key. */
   const composeDrafts = new Map<string, Draft>();
+  let savedReplies = clone(options.savedReplies ?? MOCK_SAVED_REPLIES);
+  const sortReplies = (list: SavedReply[]) =>
+    [...list].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id));
   const signatures = new Map<string, SignatureSet>(
     Object.entries(options.signatures ?? {}).map(([accountId, signature]) => [
       accountId,
@@ -566,6 +574,15 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
     );
   };
 
+  /** Send later: as the real app checks it (5 minutes late is fine, a year ahead at most). */
+  const checkSendAt = (at: number) => {
+    if (at + SEND_LATER_GRACE_SECS < now()) {
+      throw appError('invalid', 'That time has already passed. Pick a later time, or send it now.');
+    }
+    if (at > now() + MAX_SEND_LATER_SECS) {
+      throw appError('invalid', 'Messages can be scheduled up to a year ahead. Pick an earlier time.');
+    }
+  };
   const check = (draft: Draft): DraftCheck => {
     const acc = account(draft.accountId);
     const to = parseRecipients(draft.to);
@@ -578,6 +595,7 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
       (sum, a) => sum + encodedSize(a.size),
       encodedSize(new TextEncoder().encode(draft.bodyText + (draft.bodyHtml ?? '')).length) + HEADER_ALLOWANCE,
     );
+    if (draft.sendAt != null) checkSendAt(draft.sendAt);
     const limitBytes = acc.sizeLimitBytes ?? DEFAULT_LIMIT;
     if (estimatedBytes > limitBytes) {
       throw appError(
@@ -2045,9 +2063,10 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
           preview: draft.bodyText.replace(/\s+/g, ' ').trim().slice(0, 160),
           createdAt: now(),
           attempts: 0,
-          // Held for the undo window, as the real Outbox does.
-          status: { state: 'queued', next_attempt_at: now() + settings.undoSendSecs, maybe_sent: false },
+          // Held for the undo window (or until its time), as the real Outbox does.
+          status: { state: 'queued', next_attempt_at: Math.max(draft.sendAt ?? 0, now() + settings.undoSendSecs), maybe_sent: false },
           progress: null,
+          scheduledFor: draft.sendAt != null && draft.sendAt > now() + settings.undoSendSecs ? draft.sendAt : null,
         };
         outboxDrafts.set(entry.id, clone({ ...draft, draftMessageId: null }));
         outbox = [...outbox, entry];
@@ -2059,7 +2078,7 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
           messages = messages.map((m) => (m.id === draft.replyToMessageId ? { ...m, answered: true } : m));
         }
         outboxChanged();
-        if (options.simulateDelivery) deliver(entry.id, settings.undoSendSecs);
+        if (options.simulateDelivery && entry.status.state === 'queued') deliver(entry.id, entry.status.next_attempt_at - now());
         return entry;
       }),
 
@@ -2136,7 +2155,7 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
         outbox = outbox.map((o) => {
           if (o.id !== id) return o;
           if (o.status.state === 'queued' || o.status.state === 'failed') {
-            return { ...o, attempts: o.attempts + 1, status: { state: 'sending', started_at: now() }, progress: 0 };
+            return { ...o, attempts: o.attempts + 1, status: { state: 'sending', started_at: now() }, progress: 0, scheduledFor: null };
           }
           throw appError('invalid', 'This message cannot be sent right now.');
         });
@@ -2159,8 +2178,11 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
         if (entry.status.state === 'sending') throw appError('invalid', 'cannot edit a message that is sending');
         outbox = outbox.filter((o) => o.id !== id);
         outboxChanged();
+        const kept = outboxDrafts.get(id);
+        // A message scheduled for later comes back with its time.
+        if (kept) return { ...kept, sendAt: entry.scheduledFor ?? null };
         return (
-          outboxDrafts.get(id) ?? {
+          {
             accountId: entry.accountId,
             to: entry.to.map((t) => t.address).join(', '),
             cc: '',
@@ -2453,6 +2475,89 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
       }),
 
     listSignatures: (accountId) => run('listSignatures', () => setOf(accountId)),
+
+    listSavedReplies: () => run('listSavedReplies', () => sortReplies(savedReplies)),
+
+    saveSavedReply: (id, name, html, subject) =>
+      run('saveSavedReply', () => {
+        const cleanName = name.replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!cleanName) throw appError('invalid', 'Give the saved reply a name.');
+        const clean = html.replace(/<script[\s\S]*?<\/script>/gi, '').trim();
+        const text = signatureText(clean);
+        if (!text && !clean.includes('<img')) throw appError('invalid', 'Write the words to save first.');
+        if (clean.length > 64 * 1024) {
+          throw appError('invalid', 'This is too long for a saved reply (up to 64 KB). Attach long documents instead.');
+        }
+        const taken = savedReplies.find((r) => r.name.toLowerCase() === cleanName.toLowerCase() && r.id !== id);
+        if (taken) throw appError('invalid', `There is already a saved reply called ${taken.name}. Pick another name.`);
+        const reply: SavedReply = {
+          id: id ?? `r${String(seq++)}`,
+          name: cleanName,
+          subject: subject === null || subject.trim() === '' ? null : subject.replace(/\s+/g, ' ').trim(),
+          html: clean,
+          text,
+          updatedAt: now(),
+        };
+        if (id === null) {
+          if (savedReplies.length >= 200) {
+            throw appError('invalid', 'You can keep up to 200 saved replies. Delete one you no longer use first.');
+          }
+          savedReplies = [...savedReplies, reply];
+        } else {
+          if (!savedReplies.some((r) => r.id === id)) throw appError('not_found', 'That saved reply no longer exists.');
+          savedReplies = savedReplies.map((r) => (r.id === id ? reply : r));
+        }
+        return sortReplies(savedReplies);
+      }),
+
+    deleteSavedReply: (id) =>
+      run('deleteSavedReply', () => {
+        if (!savedReplies.some((r) => r.id === id)) throw appError('not_found', 'That saved reply no longer exists.');
+        savedReplies = savedReplies.filter((r) => r.id !== id);
+        return sortReplies(savedReplies);
+      }),
+
+    renderSavedReply: (id, target) =>
+      run('renderSavedReply', () => {
+        const reply = savedReplies.find((r) => r.id === id);
+        if (!reply) throw appError('not_found', 'That saved reply no longer exists.');
+        let to: Mailbox | null = null;
+        let accountId = target.accountId ?? null;
+        if (target.messageId) {
+          const message = stored(target.messageId);
+          to = message.replyTo[0] ?? message.from;
+          accountId ??= message.accountId;
+        }
+        if (target.to?.trim()) {
+          for (const entry of splitRecipients(target.to)) {
+            const address = addressOf(entry);
+            if (address === null || !isPlausibleAddress(address)) continue;
+            const named = /^\s*"?([^"<]*?)"?\s*</.exec(entry)?.[1]?.trim();
+            to = { name: named === undefined || named === '' ? null : named, address };
+            break;
+          }
+        }
+        const me = accountId ? account(accountId) : null;
+        const today = new Date(now() * 1000);
+        const name = to?.name ?? '';
+        const myName = me?.displayName ?? '';
+        const values = {
+          first_name: splitName(name)[0],
+          last_name: splitName(name)[1],
+          name,
+          email: to?.address ?? '',
+          my_name: myName,
+          my_first_name: splitName(myName)[0],
+          my_email: me?.email ?? '',
+          date: today.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
+          day: today.toLocaleDateString('en-GB', { weekday: 'long' }),
+        };
+        return {
+          subject: reply.subject === null ? null : fillPlaceholders(reply.subject, values, false),
+          html: fillPlaceholders(reply.html, values, true),
+          text: fillPlaceholders(reply.text, values, false),
+        };
+      }),
 
     saveSignature: (accountId, id, name, html) =>
       run('saveSignature', () => {
