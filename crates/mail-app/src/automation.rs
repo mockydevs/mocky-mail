@@ -780,6 +780,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_replies_are_read_in_read_mode_and_changed_with_full_access() {
+        let ctx = context();
+        let read = Session::fixed(Mode::Read, TOKEN);
+        let listed = ask(
+            &ctx,
+            &read,
+            json!({ "id": 1, "token": TOKEN, "command": "list_saved_replies" }),
+        )
+        .await;
+        assert_eq!(listed["ok"], json!([]), "{listed}");
+        // Allowed: refused only because there is no such saved reply.
+        let render = ask(
+            &ctx,
+            &read,
+            json!({ "id": 2, "token": TOKEN, "command": "render_saved_reply", "args": { "id": "r1" } }),
+        )
+        .await;
+        assert_eq!(render["error"]["kind"], "not_found", "{render}");
+        for (id, command, args) in [
+            (
+                3,
+                "save_saved_reply",
+                json!({ "name": "Hi", "html": "<p>Hi</p>" }),
+            ),
+            (4, "delete_saved_reply", json!({ "id": "r1" })),
+        ] {
+            let refused = ask(
+                &ctx,
+                &read,
+                json!({ "id": id, "token": TOKEN, "command": command, "args": args }),
+            )
+            .await;
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("read only")),
+                "{refused}"
+            );
+        }
+        let full = Session::fixed(Mode::Full, TOKEN);
+        let saved = ask(
+            &ctx,
+            &full,
+            json!({ "id": 5, "token": TOKEN, "command": "save_saved_reply", "args": { "name": "Hi", "html": "<p>Hi {first_name|there}</p>" } }),
+        )
+        .await;
+        assert_eq!(saved["ok"][0]["name"], "Hi", "{saved}");
+        let id = saved["ok"][0]["id"].as_str().unwrap().to_owned();
+        let filled = ask(
+            &ctx,
+            &read,
+            json!({ "id": 6, "token": TOKEN, "command": "render_saved_reply", "args": { "id": id, "to": "Ann Wanjiru <ann@client.example>" } }),
+        )
+        .await;
+        assert_eq!(filled["ok"]["text"], "Hi Ann", "{filled}");
+    }
+
+    #[tokio::test]
     async fn read_mode_runs_only_reads() {
         let ctx = context();
         let session = Session::fixed(Mode::Read, TOKEN);

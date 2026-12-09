@@ -372,24 +372,21 @@ fn fill(template: &str, values: &Values, html: bool) -> String {
             let value = values.get(key.trim())?;
             Some((value, fallback, close))
         });
-        match filled {
-            Some((value, fallback, close)) => {
-                if value.is_empty() {
-                    out.push_str(fallback.unwrap_or_default());
-                } else if html {
-                    escape_html(value, &mut out);
-                } else {
-                    out.push_str(value);
-                }
-                // Past "{", the inside, and "}".
-                rest = inner_and_after
-                    .get(close.saturating_add(1)..)
-                    .unwrap_or_default();
+        if let Some((value, fallback, close)) = filled {
+            if value.is_empty() {
+                out.push_str(fallback.unwrap_or_default());
+            } else if html {
+                escape_html(value, &mut out);
+            } else {
+                out.push_str(value);
             }
-            None => {
-                out.push('{');
-                rest = inner_and_after;
-            }
+            // Past "{", the inside, and "}".
+            rest = inner_and_after
+                .get(close.saturating_add(1)..)
+                .unwrap_or_default();
+        } else {
+            out.push('{');
+            rest = inner_and_after;
         }
     }
     out.push_str(rest);

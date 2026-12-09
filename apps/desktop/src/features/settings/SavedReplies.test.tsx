@@ -18,7 +18,9 @@ describe('saved replies in Settings', () => {
     const items = await group.findAllByRole('region', { name: /^Saved reply: / });
     expect(items.map((i) => i.getAttribute('aria-label'))).toEqual(['Saved reply: Office directions', 'Saved reply: Received, thank you']);
     expect(group.getByText(/^Words you send again and again/)).toHaveTextContent('{first_name|there} says “there”');
-    const first = within(items[0] as HTMLElement);
+    const [firstItem] = items;
+    if (!firstItem) throw new Error('no saved replies listed');
+    const first = within(firstItem);
     expect(first.getByLabelText(/^Subject/)).toHaveValue('Directions to our office');
     expect(first.getByRole('textbox', { name: 'Words' })).toHaveTextContent('Parking is in the basement.');
     // Nothing changed yet: nothing to save.
