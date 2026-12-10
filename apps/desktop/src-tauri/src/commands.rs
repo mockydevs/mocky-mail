@@ -1214,6 +1214,16 @@ pub async fn ai_find_actions(
     mail_app::ai::ai_find_actions(&ctx, message_id).await
 }
 
+/// `ai_ask_attachments`: a question answered from a message's attachments.
+#[tauri::command]
+pub async fn ai_ask_attachments(
+    ctx: State<'_, Ctx>,
+    message_id: String,
+    question: String,
+) -> AppResult<mail_app::ai::AiFilesAnswer> {
+    mail_app::ai::ai_ask_attachments(&ctx, message_id, question).await
+}
+
 /// `ai_translate`: a message's text in English or Swahili.
 #[tauri::command]
 pub async fn ai_translate(

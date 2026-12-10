@@ -282,6 +282,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "in-app AI keeps the user's own API key on their own device",
     ),
     (
+        "ai_ask_attachments",
+        "in-app AI keeps the user's own API key on their own device",
+    ),
+    (
         "ai_draft_reply",
         "in-app AI keeps the user's own API key on their own device",
     ),
