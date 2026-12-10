@@ -15,7 +15,7 @@ export function WebAccountSection() {
   const id = useId();
   if (!web) return null;
   return (
-    <section className="settings__group settings__group--wide web-account" aria-labelledby={`${id}-title`} data-section="sign-in">
+    <section className="settings__group settings__group--wide web-account" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`} className="settings__legend">
         Your sign-in
       </h2>

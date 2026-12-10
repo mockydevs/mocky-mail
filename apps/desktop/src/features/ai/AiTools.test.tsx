@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 import type { AiCheck, AiText } from '../../api/types';
 import { MOCK_MESSAGES } from '../../api/mock/mockData';
 import { MOCK_SECURITY_MESSAGES } from '../../api/mock/mockSecurity';
-import { accountFolders, deferred, reader, renderApp, rows, unified } from '../../test/renderApp';
+import { accountFolders, deferred, reader, renderApp, rows } from '../../test/renderApp';
 
 const pane = () => within(reader());
 
@@ -119,7 +119,7 @@ describe('AI in the reading pane', () => {
     const group = within(await screen.findByRole('group', { name: 'AI' }));
     await user.type(group.getByLabelText('Anthropic API key'), 'sk-ant-api03-0123456789abcdef{Enter}');
     await group.findByText('Key saved in your system keychain. AI is on.');
-    await user.click(unified().getByRole('button', { name: /^Inbox/ }));
+    await user.click(screen.getByRole('button', { name: 'Mail' }));
     expect(await pane().findByRole('toolbar', { name: 'AI' })).toBeInTheDocument();
   });
 });

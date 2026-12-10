@@ -56,7 +56,7 @@ export function SavedReplies() {
   };
 
   return (
-    <fieldset className="settings__group" data-section="saved-replies">
+    <fieldset className="settings__group">
       <legend className="settings__legend">Saved replies</legend>
       <p className="form-hint">
         Words you send again and again, for every account. Put one in a message with Insert › Saved reply. Names fill

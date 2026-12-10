@@ -198,7 +198,6 @@ describe('calendar', () => {
       const { user, api } = renderApp();
       await rows();
       vi.spyOn(api, 'listEvents').mockRejectedValue({ kind: 'storage', message: 'The calendar file is locked.' });
-      await user.click(screen.getByRole('button', { name: 'Folders and accounts' }));
       await user.click(screen.getByRole('button', { name: 'Calendar' }));
       // The side pane, where errors used to go, is not on screen here.
       const calendar = within(await screen.findByRole('region', { name: 'November 2026' }));

@@ -64,7 +64,7 @@ describe('import and export on a phone', () => {
   it('imports messages from Settings and opens the folder', async () => {
     const { user } = renderApp({ phone: true });
     await rows();
-    await user.click((await openDrawer(user)).getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
     const section = within(screen.getByRole('region', { name: 'Import and export' }));
     await user.click(section.getByRole('button', { name: 'Import messages…' }));
     const picker = within(screen.getByRole('dialog', { name: 'Import messages into…' }));
@@ -97,7 +97,7 @@ describe('import and export on a phone', () => {
   it('runs an Outlook import that keeps going after Back closes its dialog', async () => {
     const { user, api } = renderApp({ phone: true });
     await rows();
-    await user.click((await openDrawer(user)).getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
     const section = within(screen.getByRole('region', { name: 'Import and export' }));
     const release = api.holdFileTasks();
     await user.click(section.getByRole('button', { name: 'Start import…' }));
@@ -113,7 +113,7 @@ describe('import and export on a phone', () => {
   it('imports contacts from the contacts menu', async () => {
     const { user, api } = renderApp({ phone: true, contacts: [] });
     await rows();
-    await user.click((await openDrawer(user)).getByRole('button', { name: 'Contacts' }));
+    await user.click(screen.getByRole('button', { name: 'Contacts' }));
     const spy = vi.spyOn(api, 'importContactsFile');
     await user.click(screen.getByRole('button', { name: 'More contact options' }));
     await user.click(screen.getByRole('menuitem', { name: 'Import contacts (.vcf)…' }));

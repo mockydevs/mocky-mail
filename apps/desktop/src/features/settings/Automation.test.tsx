@@ -90,7 +90,6 @@ describe('Settings › Automation', () => {
       const { user, api } = renderApp({ phone: true });
       const info = vi.spyOn(api, 'getAutomationInfo');
       await rows();
-      await user.click(screen.getByRole('button', { name: 'Folders and accounts' }));
       await user.click(screen.getByRole('button', { name: 'Settings' }));
       const settings = within(await screen.findByRole('region', { name: 'Settings' }));
       expect(settings.getByRole('region', { name: 'Accounts' })).toBeInTheDocument();

@@ -121,7 +121,6 @@ describe('search and rules on a phone', () => {
     expect(within(screen.getByRole('region', { name: 'Search options' })).getByRole('combobox', { name: 'Search in' })).toBeInTheDocument();
     expect(await screen.findByRole('list', { name: 'Search terms' })).toHaveTextContent('is: unread');
 
-    await user.click(screen.getByRole('button', { name: 'Folders and accounts' }));
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     const list = within(await screen.findByRole('list', { name: 'Rules' }));
     expect(list.queryByRole('button', { name: /^Drag/ })).not.toBeInTheDocument();

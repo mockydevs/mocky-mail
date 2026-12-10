@@ -117,7 +117,7 @@ export function AutomationSection({
   );
 
   return (
-    <section className="settings__group settings__group--wide" aria-labelledby={`${id}-title`} data-section="automation">
+    <section className="settings__group settings__group--wide" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`} className="settings__legend">
         Automation
       </h2>

@@ -116,6 +116,91 @@ export function SettingsView({
   const id = useId();
   const api = useMailApi();
   const [orderError, setOrderError] = useState<AppError | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const [query, setQuery] = useState('');
+  /** Sections whose words match the search; null: no search, show all. */
+  const [matches, setMatches] = useState<ReadonlySet<string> | null>(null);
+  /** The section at the top of the page, marked in the list. */
+  const [current, setCurrent] = useState<string>(section ?? 'appearance');
+
+  // Keep the marked section in sight in the list (a row of chips on phones).
+  useEffect(() => {
+    const marked = navRef.current?.querySelector('[aria-current]');
+    // scrollIntoView is missing in some test DOMs.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+    marked?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [current]);
+
+  const hasMail = Boolean(folders) && accounts.length > 0;
+  /** The sections on this device, in the order they appear. */
+  const sections = (
+    [
+      ['appearance', 'Appearance', true],
+      ['images', 'Images in email', true],
+      ['reading', 'Reading', true],
+      ['checking', 'Checking for mail', true],
+      ['sending', 'Sending', true],
+      ['saved-replies', 'Saved replies', true],
+      ['ai', 'AI', !isWeb()],
+      ['notifications', 'Notifications', true],
+      ['device', 'On this computer', settings.device.tray],
+      ['security', 'Security', true],
+      ['replies', 'Automatic replies', accounts.length > 0],
+      ['categories', 'Categories', Boolean(onCategoriesChanged)],
+      ['rules', 'Rules', hasMail],
+      ['files', 'Import and export', hasMail],
+      ['automation', 'Automation', !phone && !isWeb()],
+      ['sign-in', 'Sign-in', isWeb()],
+      ['accounts', 'Accounts', true],
+    ] as const
+  ).filter(([, , shown]) => shown);
+  const hidden = (key: string) => matches !== null && !matches.has(key);
+
+  const sectionElement = (key: string): HTMLElement | null => {
+    const anchor = bodyRef.current?.querySelector(`[data-section="${key}"]`);
+    const target = anchor?.classList.contains('settings__anchor') ? anchor.firstElementChild : anchor;
+    return target instanceof HTMLElement ? target : null;
+  };
+
+  const search = (value: string) => {
+    setQuery(value);
+    const words = value.trim().toLowerCase();
+    const body = bodyRef.current;
+    if (!words || !body) {
+      setMatches(null);
+      return;
+    }
+    const found = new Set<string>();
+    for (const el of body.querySelectorAll<HTMLElement>('[data-section]')) {
+      const key = el.dataset['section'];
+      if (key && el.textContent.toLowerCase().includes(words)) found.add(key);
+    }
+    setMatches(found);
+  };
+
+  const jump = (key: string) => {
+    setCurrent(key);
+    const target = sectionElement(key);
+    // scrollIntoView is missing in some test DOMs.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+    target?.scrollIntoView?.({ block: 'start' });
+  };
+
+  /** Mark the section the page has scrolled to. */
+  const follow = () => {
+    const body = bodyRef.current;
+    if (!body) return;
+    // At the very end the last sections can't reach the top: the last one counts.
+    const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
+    const top = atEnd ? Infinity : body.getBoundingClientRect().top + 96;
+    let at: string | null = null;
+    for (const [key] of sections) {
+      const el = sectionElement(key);
+      if (el?.offsetParent && el.getBoundingClientRect().top <= top) at = key;
+    }
+    if (at && at !== current) setCurrent(at);
+  };
 
   // Scroll to the section asked for. Security does this itself.
   useEffect(() => {
@@ -146,54 +231,107 @@ export function SettingsView({
 
   return (
     <section className="settings" aria-labelledby={`${id}-title`}>
-      <header className="settings__head">
-        <h1 id={`${id}-title`} className="settings__title">
-          Settings
-        </h1>
-        <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}>
-          <Icon name="close" />
-        </button>
-      </header>
-
-      <div className="settings__body">
-        <div className="settings__columns">
-          <fieldset className="settings__group" data-section="appearance">
-            <legend className="settings__legend">Appearance</legend>
-            {(['system', 'light', 'dark'] as ThemeSetting[]).map((theme) => (
-              <label key={theme} className="choice">
-                <input
-                  type="radio"
-                  name={`${id}-theme`}
-                  checked={settings.theme === theme}
-                  onChange={() => {
-                    onChange({ ...settings, theme });
-                  }}
-                />
-                {theme === 'system' ? 'Match my system' : theme === 'light' ? 'Light' : 'Dark'}
-              </label>
+      <div className="settings__rail">
+        <header className="settings__head">
+          <h1 id={`${id}-title`} className="settings__title">
+            Settings
+          </h1>
+          <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}>
+            <Icon name="close" />
+          </button>
+        </header>
+        <label className="settings__search">
+          <Icon name="search" />
+          <input
+            type="search"
+            className="settings__search-field"
+            placeholder="Search settings"
+            aria-label="Search settings"
+            value={query}
+            onChange={(e) => {
+              search(e.target.value);
+            }}
+          />
+        </label>
+        <nav className="settings__nav" aria-label="Settings sections" ref={navRef}>
+          {sections
+            .filter(([key]) => !hidden(key))
+            .map(([key, label]) => (
+              <a
+                key={key}
+                className="settings__nav-item"
+                href={`#settings-${key}`}
+                aria-current={current === key ? 'true' : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  jump(key);
+                }}
+              >
+                {label}
+              </a>
             ))}
-            {!phone && (
-              <fieldset className="settings__sub">
-                <legend className="form-field__label">Reading pane</legend>
-                {READING_PANE.map(([value, label]) => (
-                  <label key={value} className="choice">
+        </nav>
+      </div>
+
+      <div className="settings__body" ref={bodyRef} onScroll={follow}>
+        <div className="settings__columns">
+          {matches?.size === 0 && (
+            <p className="settings__empty" role="status">
+              No settings match “{query.trim()}”.
+            </p>
+          )}
+          <fieldset className="settings__group" data-section="appearance" hidden={hidden('appearance')}>
+            <legend className="settings__legend">Appearance</legend>
+            <div className="setting">
+              <span className="setting__name" id={`${id}-theme-label`}>
+                Theme
+              </span>
+              <div className="seg" role="radiogroup" aria-labelledby={`${id}-theme-label`}>
+                {(['system', 'light', 'dark'] as ThemeSetting[]).map((theme) => (
+                  <label key={theme} className="seg__item">
                     <input
                       type="radio"
-                      name={`${id}-pane`}
-                      checked={settings.readingPane === value}
+                      name={`${id}-theme`}
+                      checked={settings.theme === theme}
                       onChange={() => {
-                        onChange({ ...settings, readingPane: value });
+                        onChange({ ...settings, theme });
                       }}
                     />
-                    {label}
+                    <span>{theme === 'system' ? 'Match my system' : theme === 'light' ? 'Light' : 'Dark'}</span>
                   </label>
                 ))}
-              </fieldset>
+              </div>
+            </div>
+            {!phone && (
+              <div className="setting">
+                <span className="setting__name" id={`${id}-pane-label`}>
+                  Reading pane
+                </span>
+                <div className="seg" role="radiogroup" aria-labelledby={`${id}-pane-label`}>
+                  {READING_PANE.map(([value, label]) => (
+                    <label key={value} className="seg__item">
+                      <input
+                        type="radio"
+                        name={`${id}-pane`}
+                        checked={settings.readingPane === value}
+                        onChange={() => {
+                          onChange({ ...settings, readingPane: value });
+                        }}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
             )}
           </fieldset>
 
-          <fieldset className="settings__group" data-section="images">
+          <fieldset className="settings__group" data-section="images" hidden={hidden('images')}>
             <legend className="settings__legend">Images in email</legend>
+            <div className="setting setting--stack" role="radiogroup" aria-labelledby={`${id}-images-label`}>
+              <span className="setting__name" id={`${id}-images-label`}>
+                Images from the internet
+              </span>
             <label className="choice">
               <input
                 type="radio"
@@ -216,24 +354,30 @@ export function SettingsView({
               />
               Always load images
             </label>
+            </div>
             <TrustedSenders />
           </fieldset>
 
-          <fieldset className="settings__group" data-section="reading">
+          <fieldset className="settings__group" data-section="reading" hidden={hidden('reading')}>
             <legend className="settings__legend">Reading</legend>
-            {MARK_READ.map(([value, label]) => (
-              <label key={value} className="choice">
-                <input
-                  type="radio"
-                  name={`${id}-mark-read`}
-                  checked={settings.markRead === value}
-                  onChange={() => {
-                    onChange({ ...settings, markRead: value });
-                  }}
-                />
-                {label}
-              </label>
-            ))}
+            <div className="setting setting--stack" role="radiogroup" aria-labelledby={`${id}-mark-read-label`}>
+              <span className="setting__name" id={`${id}-mark-read-label`}>
+                When a message counts as read
+              </span>
+              {MARK_READ.map(([value, label]) => (
+                <label key={value} className="choice">
+                  <input
+                    type="radio"
+                    name={`${id}-mark-read`}
+                    checked={settings.markRead === value}
+                    onChange={() => {
+                      onChange({ ...settings, markRead: value });
+                    }}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
             <label className="choice">
               <input
                 type="checkbox"
@@ -295,7 +439,7 @@ export function SettingsView({
             <p className="form-hint">Read receipts: what to do when a message you open asks to know that you read it.</p>
           </fieldset>
 
-          <fieldset className="settings__group" data-section="checking">
+          <fieldset className="settings__group" data-section="checking" hidden={hidden('checking')}>
             <legend className="settings__legend">Checking for mail</legend>
             <label className="form-field">
               <span className="form-field__label">Check for new mail every</span>
@@ -337,7 +481,7 @@ export function SettingsView({
             )}
           </fieldset>
 
-          <fieldset className="settings__group" data-section="sending">
+          <fieldset className="settings__group" data-section="sending" hidden={hidden('sending')}>
             <legend className="settings__legend">Sending</legend>
             <label className="form-field">
               <span className="form-field__label">Undo send</span>
@@ -361,11 +505,17 @@ export function SettingsView({
             <p className="form-hint">After you tap Send, you have this long to take a message back.</p>
           </fieldset>
 
-          <SavedReplies />
+          <div className="settings__anchor" data-section="saved-replies" hidden={hidden('saved-replies')}>
+            <SavedReplies />
+          </div>
 
-          {!isWeb() && <AiSection />}
+          {!isWeb() && (
+            <div className="settings__anchor" data-section="ai" hidden={hidden('ai')}>
+              <AiSection />
+            </div>
+          )}
 
-          <fieldset className="settings__group" data-section="notifications">
+          <fieldset className="settings__group" data-section="notifications" hidden={hidden('notifications')}>
             <legend className="settings__legend">Notifications</legend>
             <label className="choice">
               <input
@@ -431,7 +581,7 @@ export function SettingsView({
           </fieldset>
 
           {settings.device.tray && (
-            <fieldset className="settings__group">
+            <fieldset className="settings__group" data-section="device" hidden={hidden('device')}>
               <legend className="settings__legend">On this computer</legend>
               <label className="choice">
                 <input
@@ -462,22 +612,24 @@ export function SettingsView({
             </fieldset>
           )}
 
-          <SecuritySection settings={settings} onChange={onChange} accounts={accounts} focus={section === 'security'} />
+          <div className="settings__anchor" data-section="security" hidden={hidden('security')}>
+            <SecuritySection settings={settings} onChange={onChange} accounts={accounts} focus={section === 'security'} />
+          </div>
 
           {accounts.length > 0 && (
-            <div className="settings__anchor" data-section="replies">
+            <div className="settings__anchor" data-section="replies" hidden={hidden('replies')}>
               <OutOfOffice accounts={accounts} />
             </div>
           )}
 
           {onCategoriesChanged && (
-            <div className="settings__anchor" data-section="categories">
+            <div className="settings__anchor" data-section="categories" hidden={hidden('categories')}>
               <CategoryManager categories={categories ?? []} onChange={onCategoriesChanged} />
             </div>
           )}
 
           {folders && accounts.length > 0 && (
-            <div className="settings__anchor" data-section="rules">
+            <div className="settings__anchor" data-section="rules" hidden={hidden('rules')}>
               <RulesSection
                 accounts={accounts}
                 folders={folders}
@@ -489,16 +641,24 @@ export function SettingsView({
           )}
 
           {folders && accounts.length > 0 && (
-            <div className="settings__anchor" data-section="files">
+            <div className="settings__anchor" data-section="files" hidden={hidden('files')}>
               <ImportExportSection accounts={accounts} folders={folders} />
             </div>
           )}
 
-          {!phone && !isWeb() && <AutomationSection settings={settings} onChange={onChange} />}
+          {!phone && !isWeb() && (
+            <div className="settings__anchor" data-section="automation" hidden={hidden('automation')}>
+              <AutomationSection settings={settings} onChange={onChange} />
+            </div>
+          )}
 
-          {isWeb() && <WebAccountSection />}
+          {isWeb() && (
+            <div className="settings__anchor" data-section="sign-in" hidden={hidden('sign-in')}>
+              <WebAccountSection />
+            </div>
+          )}
 
-          <section className="settings__group settings__group--wide" aria-labelledby={`${id}-accounts`} data-section="accounts">
+          <section className="settings__group settings__group--wide" aria-labelledby={`${id}-accounts`} data-section="accounts" hidden={hidden('accounts')}>
             <h2 id={`${id}-accounts`} className="settings__legend">
               Accounts
             </h2>

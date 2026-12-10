@@ -80,7 +80,6 @@ describe('contacts', () => {
     try {
       const { user, api } = renderApp({ contacts: [PETER] });
       await rows();
-      await user.click(screen.getByRole('button', { name: 'Folders and accounts' }));
       await user.click(screen.getByRole('button', { name: 'Contacts' }));
       const region = within(screen.getByRole('region', { name: 'Contacts' }));
       await user.type(region.getByRole('searchbox', { name: 'Search contacts' }), 'peter');
