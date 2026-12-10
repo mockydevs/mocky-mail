@@ -6967,6 +6967,16 @@ button.contact-row:hover,
   user-select: text;
 }
 
+.ai-tools__asked {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ai-tools__card .form-field {
+  margin-bottom: 6px;
+}
+
 .ai-tools__ideas {
   list-style: none;
   margin: 0;

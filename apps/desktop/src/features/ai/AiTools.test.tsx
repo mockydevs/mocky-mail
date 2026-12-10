@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import { vi } from 'vitest';
 
-import type { AiActions, AiCheck, AiText } from '../../api/types';
+import type { AiActions, AiCheck, AiFilesAnswer, AiText } from '../../api/types';
 import { dayText } from '../calendar/calendarTime';
 import { MOCK_MESSAGES } from '../../api/mock/mockData';
 import { MOCK_SECURITY_MESSAGES } from '../../api/mock/mockSecurity';
@@ -511,5 +511,168 @@ describe('Find tasks and dates', () => {
     await expect(api.aiFindActions('nope')).rejects.toMatchObject({ kind: 'not_found' });
     const off = renderApp().api;
     await expect(off.aiFindActions('m1')).rejects.toMatchObject({ kind: 'config' });
+  });
+});
+
+describe('Ask about attachments', () => {
+  const PDF = 'Quotation-Westlands-rev2.pdf';
+  const PLAN = 'Floor-plan.png';
+  const open = async (user: Awaited<ReturnType<typeof openFirst>>['user']) => {
+    await user.click(await pane().findByRole('button', { name: 'Ask about attachments' }));
+    return within(await pane().findByRole('form', { name: 'Ask about the attachments' }));
+  };
+  const answered = async () => within(await pane().findByRole('region', { name: 'About the attachments' }));
+  const list = (card: { getByRole: (role: 'list', options: { name: string }) => HTMLElement }, name: string) =>
+    within(card.getByRole('list', { name }))
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+
+  it('is offered only for a message with attachments', async () => {
+    const { user } = await openFirst({ ai: { enabled: true } });
+    expect(await pane().findByRole('button', { name: 'Ask about attachments' })).toBeInTheDocument();
+    await user.click((await rows()).getByRole('button', { name: /Lunch on Friday/ }));
+    await pane().findByRole('heading', { name: /Lunch on Friday/ });
+    expect(await pane().findByRole('button', { name: 'Summarize' })).toBeInTheDocument();
+    expect(pane().queryByRole('button', { name: 'Ask about attachments' })).not.toBeInTheDocument();
+  });
+
+  it('says what will be sent, then answers the question from the files', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const form = await open(user);
+    const box = form.getByRole('textbox', { name: 'Your question about the attachments' });
+    expect(box).toHaveFocus();
+    expect(box).toHaveAttribute('maxlength', '1000');
+    expect(form.getByText(/^The text Mocky Mail can read in the 2 attachments, and any photos, go to Anthropic/)).toHaveTextContent(
+      'The files themselves are not sent.',
+    );
+    expect(form.getByRole('button', { name: 'Ask' })).toBeDisabled();
+    // Nothing has been sent yet.
+    expect(api.aiCalls).toEqual([]);
+
+    await user.type(box, '  How much is the total?  {Enter}');
+    const card = await answered();
+    expect(card.getByText('You asked: How much is the total?')).toBeInTheDocument();
+    expect(card.getByText(/^You asked: How much is the total\?\s+From Quotation-Westlands/)).toHaveTextContent(
+      `From ${PDF} and ${PLAN}: the answer would be here`,
+    );
+    expect(list(card, 'Read')).toEqual([PDF, PLAN]);
+    expect(card.queryByRole('list', { name: 'Not read' })).not.toBeInTheDocument();
+    expect(card.getByText(/^Written by Claude Opus 5\.5\./)).toHaveTextContent(
+      'AI can misread a document: check amounts, dates and account numbers against the file itself.',
+    );
+    expect(pane().queryByRole('form', { name: 'Ask about the attachments' })).not.toBeInTheDocument();
+    expect(api.aiCalls).toEqual([{ method: 'aiAskAttachments', messageId: 'm1', question: 'How much is the total?' }]);
+
+    await user.click(card.getByRole('button', { name: 'Close' }));
+    expect(pane().queryByRole('region', { name: 'About the attachments' })).not.toBeInTheDocument();
+  });
+
+  it('summarizes them in one click, and asks another from the answer', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const form = await open(user);
+    await user.click(form.getByRole('button', { name: 'Summarize them' }));
+    const card = await answered();
+    expect(card.getByText('A summary of the attachments')).toBeInTheDocument();
+    expect(api.aiCalls[0]).toMatchObject({ method: 'aiAskAttachments', question: expect.stringMatching(/^Summarize what these attachments say/) as string });
+
+    await user.click(card.getByRole('button', { name: 'Ask another' }));
+    const again = within(await pane().findByRole('form', { name: 'Ask about the attachments' }));
+    expect(again.getByRole('textbox')).toHaveValue('');
+    expect(pane().queryByRole('region', { name: 'About the attachments' })).not.toBeInTheDocument();
+    await user.click(again.getByRole('button', { name: 'Close' }));
+    expect(pane().queryByRole('form', { name: 'Ask about the attachments' })).not.toBeInTheDocument();
+  });
+
+  it('says which files were read in part or not at all', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const partial: AiFilesAnswer = {
+      text: 'The total is KES 483,500.',
+      model: 'claude-sonnet-5-5',
+      truncated: true,
+      files: [
+        { name: PDF, used: true, note: 'Only the first part was read.' },
+        { name: 'scan.pdf', used: false, note: 'It has no text that can be read. It may be a scan.' },
+        { name: 'odd.bin', used: false, note: null },
+      ],
+    };
+    vi.spyOn(api, 'aiAskAttachments').mockResolvedValue(partial);
+    const form = await open(user);
+    await user.type(form.getByRole('textbox'), 'Total?');
+    await user.click(form.getByRole('button', { name: 'Ask' }));
+    const card = await answered();
+    expect(card.getByText('The total is KES 483,500.')).toBeInTheDocument();
+    expect(card.getByText('This was cut off at the length limit.')).toBeInTheDocument();
+    expect(list(card, 'Read')).toEqual([`${PDF} (Only the first part was read.)`]);
+    expect(list(card, 'Not read')).toEqual(['scan.pdf: It has no text that can be read. It may be a scan.', 'odd.bin']);
+    expect(card.getByText(/^Written by Claude Sonnet 5\.5\./)).toBeInTheDocument();
+  });
+
+  it('shows the answer and the file names as text, never as HTML', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const nasty = '<img src=x onerror=alert(1)><a href="https://evil.example">click</a>';
+    vi.spyOn(api, 'aiAskAttachments').mockResolvedValue({
+      text: nasty,
+      model: 'claude-opus-5-5',
+      truncated: false,
+      files: [
+        { name: nasty, used: true, note: null },
+        { name: 'x', used: false, note: nasty },
+      ],
+    });
+    const form = await open(user);
+    await user.type(form.getByRole('textbox'), `${nasty.replace(/[[{]/g, '')}{Enter}`);
+    await answered();
+    const region = pane().getByRole('region', { name: 'About the attachments' });
+    expect(region.querySelector('img, a')).toBeNull();
+    expect(within(region).getAllByText(nasty, { exact: false }).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('says it is reading, and drops an answer for a message the reader left', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const later = deferred<AiFilesAnswer>();
+    vi.spyOn(api, 'aiAskAttachments').mockReturnValueOnce(later.promise);
+    const form = await open(user);
+    await user.type(form.getByRole('textbox'), 'Total?{Enter}');
+    expect(pane().getByRole('status')).toHaveTextContent('Reading the attachments…');
+    expect(pane().getByRole('button', { name: 'Ask about attachments' })).toBeDisabled();
+    expect(pane().queryByRole('form', { name: 'Ask about the attachments' })).not.toBeInTheDocument();
+
+    await user.click((await rows()).getByRole('button', { name: /Invoice INV-0142 paid/ }));
+    await pane().findByRole('heading', { name: /Invoice INV-0142 paid/ });
+    later.resolve({ text: 'Late.', model: 'claude-opus-5-5', truncated: false, files: [] });
+    await Promise.resolve();
+    expect(pane().queryByRole('region', { name: 'About the attachments' })).not.toBeInTheDocument();
+  });
+
+  it('explains a failure and asks the same question again', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    api.failNext('aiAskAttachments', { kind: 'too_large', message: 'That is too much for the AI to read at once.' });
+    const form = await open(user);
+    await user.type(form.getByRole('textbox'), 'When is it due?{Enter}');
+    const alert = within(await pane().findByRole('alert'));
+    expect(alert.getByText('That is too much for the AI to read at once.')).toBeInTheDocument();
+    await user.click(alert.getByRole('button', { name: 'Try again' }));
+    const card = await answered();
+    expect(card.getByText('You asked: When is it due?')).toBeInTheDocument();
+    expect(api.aiCalls).toEqual([{ method: 'aiAskAttachments', messageId: 'm1', question: 'When is it due?' }]);
+  });
+
+  it('answers in the mock as the engine would', async () => {
+    const { api } = await openFirst({ ai: { enabled: true } });
+    const answer = await api.aiAskAttachments('m1', 'Total?');
+    expect(answer.files).toEqual([
+      { name: PDF, used: true, note: null },
+      { name: PLAN, used: true, note: null },
+    ]);
+    await expect(api.aiAskAttachments('m1', '   ')).rejects.toMatchObject({ kind: 'invalid', message: 'Type a question first.' });
+    await expect(api.aiAskAttachments('m1', 'q'.repeat(1001))).rejects.toMatchObject({ kind: 'invalid' });
+    const lunch = MOCK_MESSAGES.find((m) => m.subject.startsWith('Lunch on Friday'));
+    await expect(api.aiAskAttachments(lunch?.id ?? '', 'Total?')).rejects.toMatchObject({
+      kind: 'invalid',
+      message: 'This message has no attachments.',
+    });
+    await expect(api.aiAskAttachments('nope', 'Total?')).rejects.toMatchObject({ kind: 'not_found' });
+    const off = renderApp().api;
+    await expect(off.aiAskAttachments('m1', 'Total?')).rejects.toMatchObject({ kind: 'config' });
   });
 });

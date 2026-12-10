@@ -28,9 +28,11 @@ use crate::state::AppState;
 
 mod actions;
 mod check;
+mod files;
 
 pub use actions::{AiActions, AiEvent, AiTask, ai_find_actions};
 pub use check::{AiCheck, Risk, ai_check_message};
+pub use files::{AiFile, AiFilesAnswer, ai_ask_attachments};
 
 const SETTINGS_KEY: &str = "ai";
 /// Keyring entry holding the Anthropic API key.
@@ -373,6 +375,16 @@ async fn ask(ready: &Ready, system: &str, user: &str, effort: &str) -> AppResult
     read_answer(&request(ready, system, user, effort, None).await?)
 }
 
+/// As [`ask`], with the user's turn as content blocks (text and pictures).
+async fn ask_parts(
+    ready: &Ready,
+    system: &str,
+    content: Value,
+    effort: &str,
+) -> AppResult<(String, bool)> {
+    read_answer(&request_parts(ready, system, content, effort, None).await?)
+}
+
 /// Ask Claude for an answer in a fixed shape (`schema`, a JSON schema):
 /// the JSON it wrote. The caller still checks every value: the shape is
 /// promised, what is in it is not.
@@ -406,6 +418,17 @@ async fn request(
     effort: &str,
     schema: Option<Value>,
 ) -> AppResult<Value> {
+    request_parts(ready, system, json!(user), effort, schema).await
+}
+
+/// One request: the user's turn is `content`, a string or content blocks.
+async fn request_parts(
+    ready: &Ready,
+    system: &str,
+    content: Value,
+    effort: &str,
+    schema: Option<Value>,
+) -> AppResult<Value> {
     let fallback = ready.model != "claude-haiku-5-5";
     let mut output = json!({ "effort": effort });
     if let (Some(schema), Some(fields)) = (schema, output.as_object_mut()) {
@@ -418,7 +441,7 @@ async fn request(
         "model": ready.model,
         "max_tokens": MAX_TOKENS,
         "system": system,
-        "messages": [{ "role": "user", "content": user }],
+        "messages": [{ "role": "user", "content": content }],
         "output_config": output,
     });
     if fallback && let Some(fields) = body.as_object_mut() {
@@ -615,7 +638,7 @@ fn cut(text: &str, max: usize) -> String {
 /// Our own tags written inside an email can't close or open the ones the
 /// email is wrapped in.
 fn defuse(text: &str) -> String {
-    const OURS: [&str; 12] = [
+    const OURS: [&str; 16] = [
         "<message",
         "</message",
         "<conversation",
@@ -628,6 +651,10 @@ fn defuse(text: &str) -> String {
         "</example",
         "<facts",
         "</facts",
+        "<attachment",
+        "</attachment",
+        "<question",
+        "</question",
     ];
     let lower = text.to_ascii_lowercase();
     text.char_indices()
@@ -695,17 +722,22 @@ async fn opened(state: &AppState, id: &str) -> AppResult<(StoredMessage, Vec<u8>
 /// A message's text, refusing encrypted mail.
 async fn prepare(state: &AppState, id: &str) -> AppResult<Prepared> {
     let (stored, _, body) = opened(state, id).await?;
+    Ok(prepared(stored, body))
+}
+
+/// An opened message's headers and own words.
+fn prepared(stored: StoredMessage, body: MessageBody) -> Prepared {
     let text = match (body.text, body.html) {
         (Some(text), _) if !text.trim().is_empty() => text,
         (_, Some(html)) => html_to_text(&html),
         (text, None) => text.unwrap_or_default(),
     };
-    Ok(Prepared {
+    Prepared {
         item: stored.item,
         cc: stored.cc,
         attachments: body.attachments.into_iter().map(|a| a.file_name).collect(),
         words: cut(&own_words(&text), MAX_MESSAGE_CHARS),
-    })
+    }
 }
 
 fn render(index: usize, message: &Prepared) -> String {

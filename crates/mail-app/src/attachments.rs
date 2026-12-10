@@ -329,7 +329,7 @@ impl Drop for PdfSlot {
 }
 
 /// A PDF's text, read on a thread of its own with a time limit.
-async fn pdf_text(bytes: Vec<u8>) -> Result<String, String> {
+pub(crate) async fn pdf_text(bytes: Vec<u8>) -> Result<String, String> {
     let Some(slot) = PdfSlot::take() else {
         return Err("Other PDFs are being read right now. Try again in a minute.".into());
     };

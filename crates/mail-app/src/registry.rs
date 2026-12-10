@@ -459,6 +459,7 @@ commands! {
     "ai_translate", app_read, "A message's text translated into English (en) or Swahili (sw) by the user's chosen AI model.", (messageId: String, language: String) => reply(Box::pin(ai::ai_translate(ctx, messageId, language)).await);
     "ai_check_message", app_read, "One message looked over for phishing, scams, impersonation and harmful attachments: the app's own findings and the chosen AI model's verdict.", (messageId: String) => reply(Box::pin(ai::ai_check_message(ctx, messageId)).await);
     "ai_find_actions", app_read, "What one message asks its reader to do and the dates it asks them to keep, as suggestions from the chosen AI model.", (messageId: String) => reply(Box::pin(ai::ai_find_actions(ctx, messageId)).await);
+    "ai_ask_attachments", app_read, "An answer to the user's question from one message's attachments: the text the app reads out of them, and photos, sent to the chosen AI model.", (messageId: String, question: String) => reply(Box::pin(ai::ai_ask_attachments(ctx, messageId, question)).await);
     "ai_draft_reply", app_read, "A draft in the user's voice: a reply to messageId, or a new message from accountId, following the user's instructions.", (messageId: Option<String>, accountId: Option<String>, instructions: Option<String>) => reply(Box::pin(ai::ai_draft_reply(ctx, messageId, accountId, instructions)).await);
     "set_signature_defaults", write, "Choose the signatures new messages and replies start with.", (accountId: String, defaultNew: Option<String>, defaultReply: Option<String>) => reply(signatures::set_signature_defaults(ctx, accountId, defaultNew, defaultReply));
     "set_signature_image", app_write, "Pick a picture for a signature.", (accountId: String, id: String) => reply(Box::pin(signatures::set_signature_image(ctx, accountId, id)).await);
@@ -692,6 +693,7 @@ mod tests {
             "ai_summarize",
             "ai_check_message",
             "ai_find_actions",
+            "ai_ask_attachments",
             "ai_draft_reply",
         ] {
             assert_eq!(remote(local), Some(false), "{local}");

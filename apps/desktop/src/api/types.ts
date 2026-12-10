@@ -840,6 +840,29 @@ export interface AiActions {
   model: string;
 }
 
+/** One attachment, and whether an answer about the attachments could draw on it. */
+export interface AiFile {
+  name: string;
+  /** Its text or picture was sent. */
+  used: boolean;
+  /** Why it wasn't read, or that only its first part was. */
+  note: string | null;
+}
+
+/** An answer to a question about a message's attachments. Plain text. */
+export interface AiFilesAnswer {
+  text: string;
+  /** The model that answered. */
+  model: string;
+  /** Cut at the length limit. */
+  truncated: boolean;
+  /** Every attachment, in the message's order. */
+  files: AiFile[];
+}
+
+/** The longest question about attachments. */
+export const AI_QUESTION_MAX = 1000;
+
 /** A draft to write: a reply to `messageId`, or a new message from `accountId`. */
 export interface AiDraftTarget {
   messageId?: string | null;
@@ -1306,6 +1329,8 @@ export interface MailApi {
   aiCheckMessage(messageId: string): Promise<AiCheck>;
   /** What one message asks its reader to do, and the dates it asks them to keep. */
   aiFindActions(messageId: string): Promise<AiActions>;
+  /** A question answered from one message's attachments: their text and photos are sent. */
+  aiAskAttachments(messageId: string, question: string): Promise<AiFilesAnswer>;
   /** A draft in the user's own voice. */
   aiDraftReply(target: AiDraftTarget): Promise<AiText>;
   setSignatureDefaults(accountId: string, defaultNew: string | null, defaultReply: string | null): Promise<SignatureSet>;

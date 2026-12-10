@@ -1,6 +1,6 @@
 [package]
 name = "mocky-mail-cli"
-version = "0.16.0"
+version = "0.17.0"
 description = "Mocky Mail from the command line, and its MCP server: talks to the running app over its local automation channel."
 edition.workspace = true
 license.workspace = true

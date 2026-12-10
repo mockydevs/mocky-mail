@@ -2,16 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 
 import { useMailApi } from '../../api/MailApiContext';
 import { toAppError } from '../../api/errors';
-import type {
-  AiActions,
-  AiCheck,
-  AiEventIdea,
-  AiLanguage,
-  AiSettings,
-  AiTaskIdea,
-  AiText,
-  AppError,
-  MessageDetail,
+import {
+  AI_QUESTION_MAX,
+  type AiActions,
+  type AiCheck,
+  type AiEventIdea,
+  type AiFilesAnswer,
+  type AiLanguage,
+  type AiSettings,
+  type AiTaskIdea,
+  type AiText,
+  type AppError,
+  type MessageDetail,
 } from '../../api/types';
 import { dayText, fromDayKey, fromInputs, timeText, utcMidnight } from '../calendar/calendarTime';
 import { copyText } from '../../lib/clipboard';
@@ -20,7 +22,7 @@ import { MenuButton, MenuItem } from '../../ui/Menu';
 import { modelName, useAiSettings } from './useAiSettings';
 
 type TextJob = 'summary' | AiLanguage;
-type Job = TextJob | 'check' | 'actions';
+type Job = TextJob | 'check' | 'actions' | 'files';
 
 const BUSY: Record<Job, string> = {
   summary: 'Summarizing…',
@@ -28,6 +30,7 @@ const BUSY: Record<Job, string> = {
   sw: 'Translating into Kiswahili…',
   check: 'Checking for scams…',
   actions: 'Looking for tasks and dates…',
+  files: 'Reading the attachments…',
 };
 
 const TITLE: Record<TextJob, string> = {
@@ -57,6 +60,8 @@ type State =
   | { phase: 'done'; job: TextJob; result: AiText }
   | { phase: 'checked'; check: AiCheck }
   | { phase: 'found'; actions: AiActions }
+  | { phase: 'asking' }
+  | { phase: 'answered'; question: string; answer: AiFilesAnswer }
   | { phase: 'failed'; job: Job; error: AppError };
 
 function Lines({ title, lines }: { title: string; lines: string[] }) {
@@ -294,11 +299,131 @@ function ActionsCard({
   );
 }
 
+/** What Summarize them asks about the attachments. */
+const SUMMARIZE_FILES = 'Summarize what these attachments say, with the figures and dates that matter.';
+
+/**
+ * The question box for Ask about attachments. It says what will be sent
+ * before anything is.
+ */
+function AskForm({ count, onAsk, onClose }: { count: number; onAsk: (question: string) => void; onClose: () => void }) {
+  const [question, setQuestion] = useState('');
+  const asked = question.trim();
+  return (
+    <form
+      className="ai-tools__card"
+      aria-label="Ask about the attachments"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (asked !== '') onAsk(asked);
+      }}
+    >
+      <label className="form-field">
+        <span className="form-field__label">Your question about {count === 1 ? 'the attachment' : 'the attachments'}</span>
+        <input
+          className="field"
+          value={question}
+          maxLength={AI_QUESTION_MAX}
+          placeholder="What is the total, and when is it due?"
+          // The box the reader just asked for.
+          // eslint-disable-next-line jsx-a11y/no-autofocus
+          autoFocus
+          onChange={(e) => {
+            setQuestion(e.target.value);
+          }}
+        />
+      </label>
+      <p className="ai-tools__note">
+        The text Mocky Mail can read in {count === 1 ? 'the attachment' : `the ${String(count)} attachments`}, and any photos, go to
+        Anthropic with this message and your question. The files themselves are not sent.
+      </p>
+      <div className="ai-tools__actions">
+        <button type="submit" className="btn btn--primary btn--small" disabled={asked === ''}>
+          Ask
+        </button>
+        <button
+          type="button"
+          className="btn btn--secondary btn--small"
+          onClick={() => {
+            onAsk(SUMMARIZE_FILES);
+          }}
+        >
+          Summarize {count === 1 ? 'it' : 'them'}
+        </button>
+        <button type="button" className="btn btn--ghost btn--small" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** The answer to a question about the attachments, and which files it could draw on. */
+function FilesCard({
+  question,
+  answer,
+  settings,
+  onAgain,
+  onClose,
+}: {
+  question: string;
+  answer: AiFilesAnswer;
+  settings: AiSettings;
+  onAgain: () => void;
+  onClose: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const read = answer.files.filter((f) => f.used).map((f) => (f.note === null ? f.name : `${f.name} (${f.note})`));
+  const unread = answer.files.filter((f) => !f.used).map((f) => (f.note === null ? f.name : `${f.name}: ${f.note}`));
+  return (
+    <section className="ai-tools__card" aria-label="About the attachments">
+      <h3 className="ai-tools__title">
+        <Icon name="paperclip" size={16} />
+        About the attachments
+      </h3>
+      <p className="ai-tools__asked">{question === SUMMARIZE_FILES ? 'A summary of the attachments' : `You asked: ${question}`}</p>
+      <div className="ai-tools__text">{answer.text}</div>
+      {answer.truncated && <p className="form-hint">This was cut off at the length limit.</p>}
+      <Lines title="Read" lines={read} />
+      <Lines title="Not read" lines={unread} />
+      <p className="ai-tools__note">
+        Written by {modelName(settings, answer.model)}. AI can misread a document: check amounts, dates and account numbers against the
+        file itself.
+      </p>
+      <div className="ai-tools__actions">
+        <button type="button" className="btn btn--secondary btn--small" onClick={onAgain}>
+          Ask another
+        </button>
+        <button
+          type="button"
+          className="btn btn--ghost btn--small"
+          onClick={() => {
+            copyText(answer.text).then(
+              (ok) => {
+                setCopied(ok);
+              },
+              () => {
+                setCopied(false);
+              },
+            );
+          }}
+        >
+          <Icon name="copy" size={16} />
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+        <button type="button" className="btn btn--ghost btn--small" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /**
  * The reading pane's AI bar, when AI is on: summarize the conversation,
- * translate the message, check it for scams, or find the tasks and dates
- * in it. What comes back is shown as text, marked as written by AI.
- * Hidden for encrypted mail, which is never sent.
+ * translate the message, check it for scams, find the tasks and dates in
+ * it, or ask about its attachments. What comes back is shown as text,
+ * marked as written by AI. Hidden for encrypted mail, which is never sent.
  */
 export function AiTools({
   message,
@@ -313,6 +438,8 @@ export function AiTools({
   const settings = useAiSettings();
   const [state, setState] = useState<State>({ phase: 'idle' });
   const [copied, setCopied] = useState(false);
+  // The question being asked about the attachments, for Try again.
+  const fileQuestion = useRef('');
   // Answers that come after the reader moved on (the pane keys this by
   // message, so another message is another instance) are dropped.
   const live = useRef(true);
@@ -335,6 +462,13 @@ export function AiTools({
     if (job === 'check') {
       api.aiCheckMessage(message.id).then((check) => {
         if (live.current) setState({ phase: 'checked', check });
+      }, failed(job));
+      return;
+    }
+    if (job === 'files') {
+      const question = fileQuestion.current;
+      api.aiAskAttachments(message.id, question).then((answer) => {
+        if (live.current) setState({ phase: 'answered', question, answer });
       }, failed(job));
       return;
     }
@@ -409,6 +543,20 @@ export function AiTools({
           <Icon name="check" size={16} />
           Find tasks and dates
         </button>
+        {message.attachments.length > 0 && (
+          <button
+            type="button"
+            className="btn btn--ghost btn--small"
+            disabled={busy}
+            title="Ask a question and get the answer from this message’s attachments"
+            onClick={() => {
+              setState({ phase: 'asking' });
+            }}
+          >
+            <Icon name="paperclip" size={16} />
+            Ask about attachments
+          </button>
+        )}
         {busy && (
           <span className="muted" role="status">
             {BUSY[state.job]}
@@ -437,6 +585,29 @@ export function AiTools({
       )}
 
       {state.phase === 'checked' && <CheckCard check={state.check} settings={settings} onJunk={onJunk} onClose={close} />}
+
+      {state.phase === 'asking' && (
+        <AskForm
+          count={message.attachments.length}
+          onAsk={(question) => {
+            fileQuestion.current = question;
+            run('files');
+          }}
+          onClose={close}
+        />
+      )}
+
+      {state.phase === 'answered' && (
+        <FilesCard
+          question={state.question}
+          answer={state.answer}
+          settings={settings}
+          onAgain={() => {
+            setState({ phase: 'asking' });
+          }}
+          onClose={close}
+        />
+      )}
 
       {state.phase === 'found' && (
         <ActionsCard message={message} actions={state.actions} settings={settings} onAddEvent={onAddEvent} onClose={close} />

@@ -164,7 +164,8 @@ export const MOCK_ADMIN_CONSENT_URL =
 
 /** One request to in-app AI, as the mock received it. */
 export interface MockAiCall {
-  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply' | 'aiCheckMessage' | 'aiFindActions';
+  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply' | 'aiCheckMessage' | 'aiFindActions' | 'aiAskAttachments';
+  question?: string;
   messageId: string | null;
   accountId?: string;
   language?: string;
@@ -2723,6 +2724,31 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
               ]
             : [],
           model: ai.model,
+        };
+      }),
+
+    aiAskAttachments: (messageId, question) =>
+      run('aiAskAttachments', () => {
+        const asked = question.trim();
+        if (asked === '') throw appError('invalid', 'Type a question first.');
+        if (asked.length > 1000) throw appError('invalid', 'Keep the question under 1000 characters.');
+        const message = aiMessage(messageId);
+        if (message.attachments.length === 0) throw appError('invalid', 'This message has no attachments.');
+        // Archives and programs have nothing the app can read.
+        const files = message.attachments.map((a) => {
+          const unreadable = /\.(zip|rar|7z|exe|js|scr|bat)$/i.test(a.fileName);
+          return { name: a.fileName, used: !unreadable, note: unreadable ? 'It isn’t a kind of file Mocky Mail can read.' : null };
+        });
+        const read = files.filter((f) => f.used).map((f) => f.name);
+        if (read.length === 0) {
+          throw appError('invalid', `None of the attachments could be read. ${files[0]?.name ?? ''}: ${files[0]?.note ?? ''}`);
+        }
+        aiCalls.push({ method: 'aiAskAttachments', messageId, question: asked });
+        return {
+          text: `You asked: ${asked}\n\nFrom ${read.join(' and ')}: the answer would be here, with figures as the files give them.`,
+          model: ai.model,
+          truncated: false,
+          files,
         };
       }),
 
