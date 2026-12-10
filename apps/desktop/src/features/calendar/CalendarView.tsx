@@ -29,7 +29,7 @@ import {
 } from './calendarTime';
 import { EventCard } from './EventCard';
 import { EventEditor } from './EventEditor';
-import { copiedInput, formFrom, movedInput, newForm, toInput, type Form } from './eventForm';
+import { copiedInput, draftForm, formFrom, movedInput, newForm, toInput, type EventDraft, type Form } from './eventForm';
 import { TimeGrid, type GridColumn, type SlotRange } from './TimeGrid';
 
 interface Props {
@@ -45,6 +45,8 @@ interface Props {
   today?: Date;
   /** Open this event (from a reminder): its id and when that date starts. */
   focus?: { eventId: string; at: number } | null;
+  /** Start a new event filled in (from a date found in a message). */
+  draft?: EventDraft | null;
 }
 
 type Mode = 'day' | 'workweek' | 'week' | 'month' | 'agenda';
@@ -92,7 +94,7 @@ const typing = (target: EventTarget) =>
  * edit, drag and delete events (one date of a series, or all); invite
  * people and find a time that suits them.
  */
-export function CalendarView({ accounts, phone, onClose, onWrite, defaultReminder, today, focus }: Props) {
+export function CalendarView({ accounts, phone, onClose, onWrite, defaultReminder, today, focus, draft }: Props) {
   const api = useMailApi();
   const files = useFileTasks();
   const id = useId();
@@ -249,6 +251,18 @@ export function CalendarView({ accounts, phone, onClose, onWrite, defaultReminde
   if (focused) {
     setPendingFocus(null);
     setPane({ kind: 'view', event: focused });
+  }
+
+  // "Add to calendar" on a message: go to that day and open the editor
+  // filled in, once there is a calendar to keep it in.
+  const [seenDraft, setSeenDraft] = useState('');
+  if (draft && draft.key !== seenDraft && defaultCalendar) {
+    setSeenDraft(draft.key);
+    const day = fromDayKey(draft.day);
+    setSelected(day);
+    setMonth(new Date(day.getFullYear(), day.getMonth(), 1));
+    setError(null);
+    setPane({ kind: 'edit', form: draftForm(draft, defaultCalendar.id, now, defaultReminder), series: false, readOnly: null });
   }
 
   /** Why an event can't be changed here, or null. */

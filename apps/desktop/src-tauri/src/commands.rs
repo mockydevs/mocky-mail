@@ -1205,6 +1205,15 @@ pub async fn ai_check_message(
     mail_app::ai::ai_check_message(&ctx, message_id).await
 }
 
+/// `ai_find_actions`: the tasks and dates in a message.
+#[tauri::command]
+pub async fn ai_find_actions(
+    ctx: State<'_, Ctx>,
+    message_id: String,
+) -> AppResult<mail_app::ai::AiActions> {
+    mail_app::ai::ai_find_actions(&ctx, message_id).await
+}
+
 /// `ai_translate`: a message's text in English or Swahili.
 #[tauri::command]
 pub async fn ai_translate(

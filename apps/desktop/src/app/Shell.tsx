@@ -3,6 +3,7 @@ import { Suspense, useCallback, useEffect, useRef, useState, type DragEvent } fr
 import { useMailApi } from '../api/MailApiContext';
 import { toAppError } from '../api/errors';
 import type {
+  AiEventIdea,
   AppError,
   Category,
   Draft,
@@ -79,6 +80,7 @@ import { Toast } from './Toast';
 import { TopBar } from './TopBar';
 import { NOTICE_MS, useToasts, type Notice } from './useToasts';
 import { CalendarScreen, preloadScreens, TasksScreen } from './screens';
+import type { EventDraft } from '../features/calendar/eventForm';
 import { isWeb } from '../lib/target';
 
 type Screen =
@@ -86,7 +88,7 @@ type Screen =
   | { kind: 'compose'; draft: Draft; title: string; compose: ComposeKind; attachmentsFrom: string | null; unsaved: boolean }
   | { kind: 'settings'; section?: SettingsSection }
   | { kind: 'contacts' }
-  | { kind: 'calendar'; focus?: { eventId: string; at: number } }
+  | { kind: 'calendar'; focus?: { eventId: string; at: number }; draft?: EventDraft }
   | { kind: 'tasks'; focusTaskId?: string }
   | { kind: 'addAccount' };
 
@@ -804,6 +806,36 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
       );
   };
 
+  /** "Add to calendar" on a date AI found in a message: the event editor, filled in for the user to check and save. */
+  const addEvent = (m: MessageDetail, idea: AiEventIdea) => {
+    api.listCalendars().then(
+      (calendars) => {
+        if (!calendars.some((c) => c.writable)) {
+          setNotice({ tone: 'info', title: 'No calendar to add events to yet', text: 'Connect an account’s calendar first.' });
+          return;
+        }
+        const sender = m.from?.name ?? m.from?.address;
+        const source = `From the email “${m.subject.trim() || '(no subject)'}”${sender ? ` from ${sender}` : ''}.`;
+        show({
+          kind: 'calendar',
+          draft: {
+            key: `${m.id}:${String(Date.now())}`,
+            title: idea.title,
+            location: idea.location,
+            notes: [idea.notes, source].filter((part) => part !== '').join('\n\n'),
+            day: idea.day,
+            endDay: idea.endDay,
+            startTime: idea.startTime,
+            endTime: idea.endTime,
+          },
+        });
+      },
+      (e: unknown) => {
+        report(toAppError(e), 'Could not open the calendar');
+      },
+    );
+  };
+
   // mailto: links from other apps and web pages start a new message,
   // once accounts are loaded so it has a From.
   const pendingMailto = useRef<Mailto | null>(null);
@@ -1147,6 +1179,7 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
             phone={phone}
             defaultReminder={settings?.defaultReminderMins ?? 15}
             focus={screen.focus ?? null}
+            draft={screen.draft ?? null}
             onClose={() => {
               setScreen({ kind: 'mail' });
             }}
@@ -1386,6 +1419,7 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
             setRuleDraft(ruleFromMessages([m], allFolders));
           }}
           onCreateTask={createTask}
+          onAddEvent={addEvent}
         />
       );
       main = pane === 'off' ? (reading ? reader : list) : (

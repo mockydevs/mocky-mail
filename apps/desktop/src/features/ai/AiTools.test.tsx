@@ -1,7 +1,8 @@
 import { screen, within } from '@testing-library/react';
 import { vi } from 'vitest';
 
-import type { AiCheck, AiText } from '../../api/types';
+import type { AiActions, AiCheck, AiText } from '../../api/types';
+import { dayText } from '../calendar/calendarTime';
 import { MOCK_MESSAGES } from '../../api/mock/mockData';
 import { MOCK_SECURITY_MESSAGES } from '../../api/mock/mockSecurity';
 import { accountFolders, deferred, reader, renderApp, rows, unified } from '../../test/renderApp';
@@ -275,5 +276,240 @@ describe('Check for scams', () => {
     const { api } = await openFirst({ ai: { enabled: true } });
     expect((await api.aiCheckMessage('m1')).risk).toBe('low');
     await expect(api.aiCheckMessage('nope')).rejects.toMatchObject({ kind: 'not_found' });
+  });
+});
+
+const FOUND: AiActions = {
+  tasks: [
+    { title: 'Pay the 30% deposit', notes: 'KES 145,000, ref Q-2291.', due: '2026-12-11' },
+    { title: 'Send the signed contract', notes: '', due: null },
+  ],
+  events: [
+    {
+      title: 'Site visit',
+      location: 'Westlands Square, 4th floor',
+      notes: 'Bring the floor plan.',
+      day: '2026-12-14',
+      endDay: '2026-12-14',
+      startTime: '14:00',
+      endTime: '15:00',
+      allDay: false,
+    },
+  ],
+  model: 'claude-opus-5-5',
+};
+
+describe('Find tasks and dates', () => {
+  const find = async (user: Awaited<ReturnType<typeof openFirst>>['user']) => {
+    await user.click(await pane().findByRole('button', { name: 'Find tasks and dates' }));
+    return within(await pane().findByRole('region', { name: 'Tasks and dates' }));
+  };
+  /** Just what `items` needs from a `within(...)` result. */
+  interface Card {
+    getByRole: (role: 'list', options: { name: string }) => HTMLElement;
+  }
+  const items = (card: Card, name: string) => within(card.getByRole('list', { name })).getAllByRole('listitem');
+
+  it('lists what the message asks for, and adds a task linked to the message', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue(FOUND);
+    const card = await find(user);
+    const todo = items(card, 'To do');
+    expect(todo).toHaveLength(2);
+    expect(todo[0]).toHaveTextContent('Pay the 30% deposit');
+    expect(todo[0]).toHaveTextContent(`Due ${dayText(new Date(2026, 11, 11))}`);
+    expect(todo[0]).toHaveTextContent('KES 145,000, ref Q-2291.');
+    expect(todo[1]).not.toHaveTextContent('Due');
+    const dates = items(card, 'Dates');
+    expect(dates).toHaveLength(1);
+    expect(dates[0]).toHaveTextContent('Site visit');
+    expect(dates[0]).toHaveTextContent(dayText(new Date(2026, 11, 14)));
+    expect(dates[0]).toHaveTextContent('Westlands Square, 4th floor');
+    expect(card.getByText(/^Found by Claude Opus 5\.5\./)).toHaveTextContent('check them against the message before you add anything');
+
+    // Nothing is added until asked.
+    const before = (await api.listTasks(null, true)).length;
+    await user.click(card.getByRole('button', { name: 'Add task: Pay the 30% deposit' }));
+    const done = await card.findByRole('button', { name: 'Added: Pay the 30% deposit' });
+    expect(done).toBeDisabled();
+    expect(card.getByRole('button', { name: 'Add task: Send the signed contract' })).toBeEnabled();
+    const tasks = await api.listTasks(null, true);
+    expect(tasks).toHaveLength(before + 1);
+    const device = (await api.listTaskLists()).find((l) => l.provider === 'device');
+    expect(tasks.find((t) => t.title === 'Pay the 30% deposit')).toMatchObject({
+      listId: device?.id,
+      notes: 'KES 145,000, ref Q-2291.',
+      due: Date.UTC(2026, 11, 11) / 1000,
+      messageId: 'm1',
+      completed: false,
+      reminder: null,
+    });
+
+    await user.click(card.getByRole('button', { name: 'Close' }));
+    expect(pane().queryByRole('region', { name: 'Tasks and dates' })).not.toBeInTheDocument();
+  });
+
+  it('opens the event editor filled in, for the reader to check and save', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue(FOUND);
+    const card = await find(user);
+    await user.click(card.getByRole('button', { name: 'Add to calendar: Site visit' }));
+
+    const form = within(await screen.findByRole('form', { name: 'New event' }));
+    expect(form.getByRole('textbox', { name: 'Title' })).toHaveValue('Site visit');
+    expect(form.getByLabelText('Starts')).toHaveValue('2026-12-14');
+    expect(form.getByLabelText('Start Time')).toHaveValue('14:00');
+    expect(form.getByLabelText('Ends')).toHaveValue('2026-12-14');
+    expect(form.getByLabelText('End Time')).toHaveValue('15:00');
+    expect(form.getByRole('textbox', { name: 'Location' })).toHaveValue('Westlands Square, 4th floor');
+    expect(form.getByRole('textbox', { name: 'Notes' })).toHaveValue(
+      'Bring the floor plan.\n\nFrom the email “Revised quotation for the Westlands office fit-out” from Wanjiru Kamau.',
+    );
+    expect(await screen.findByRole('region', { name: 'December 2026' })).toBeInTheDocument();
+
+    // Nothing is saved until the reader saves it.
+    const month = () => api.listEvents(Date.UTC(2026, 11, 1) / 1000, Date.UTC(2027, 0, 1) / 1000);
+    expect((await month()).filter((e) => e.title === 'Site visit')).toHaveLength(0);
+    await user.click(form.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(async () => {
+      expect((await month()).filter((e) => e.title === 'Site visit')).toHaveLength(1);
+    });
+    const saved = (await month()).find((e) => e.title === 'Site visit');
+    expect(saved).toMatchObject({ location: 'Westlands Square, 4th floor', allDay: false });
+    expect(new Date((saved?.start ?? 0) * 1000).getHours()).toBe(14);
+    expect((saved?.end ?? 0) - (saved?.start ?? 0)).toBe(3600);
+  });
+
+  it('opens a whole-day event over several days as one', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue({
+      ...FOUND,
+      tasks: [],
+      events: [
+        { title: 'Trade fair', location: '', notes: '', day: '2026-12-14', endDay: '2026-12-16', startTime: null, endTime: null, allDay: true },
+      ],
+    });
+    const card = await find(user);
+    expect(card.queryByRole('list', { name: 'To do' })).not.toBeInTheDocument();
+    expect(items(card, 'Dates')[0]).toHaveTextContent(
+      `${dayText(new Date(2026, 11, 14))} – ${dayText(new Date(2026, 11, 16))}, all day`,
+    );
+    await user.click(card.getByRole('button', { name: 'Add to calendar: Trade fair' }));
+    const form = within(await screen.findByRole('form', { name: 'New event' }));
+    expect(form.getByRole('checkbox', { name: 'All day' })).toBeChecked();
+    expect(form.getByLabelText('Starts')).toHaveValue('2026-12-14');
+    expect(form.getByLabelText('Ends')).toHaveValue('2026-12-16');
+    expect(form.queryByLabelText('Start Time')).not.toBeInTheDocument();
+    expect(form.getByRole('textbox', { name: 'Notes' })).toHaveValue(
+      'From the email “Revised quotation for the Westlands office fit-out” from Wanjiru Kamau.',
+    );
+  });
+
+  it('says so when there is no calendar to add to', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue(FOUND);
+    vi.spyOn(api, 'listCalendars').mockResolvedValue([]);
+    const card = await find(user);
+    await user.click(card.getByRole('button', { name: 'Add to calendar: Site visit' }));
+    expect(await screen.findByText('No calendar to add events to yet')).toBeInTheDocument();
+    expect(screen.queryByRole('form', { name: 'New event' })).not.toBeInTheDocument();
+    // Still reading the message.
+    expect(pane().getByRole('region', { name: 'Tasks and dates' })).toBeInTheDocument();
+  });
+
+  it('says when the message asks for nothing', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue({ tasks: [], events: [], model: 'claude-haiku-5-5' });
+    const card = await find(user);
+    expect(card.getByText('Nothing to do or to put in the calendar was found in this message.')).toBeInTheDocument();
+    expect(card.queryByRole('list')).not.toBeInTheDocument();
+    expect(card.getByText(/^Found by Claude Haiku 5\.5\./)).toBeInTheDocument();
+  });
+
+  it('shows what comes back as text, and leaves out dates it can’t read', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const nasty = '<img src=x onerror=alert(1)><a href="https://evil.example">click</a>';
+    const event = FOUND.events[0];
+    if (!event) throw new Error('no event');
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue({
+      tasks: [
+        { title: nasty, notes: nasty, due: 'tomorrow' },
+        { title: '   ', notes: 'No title', due: null },
+      ],
+      events: [
+        { ...event, title: nasty, location: nasty, notes: nasty },
+        { ...event, title: 'No day', day: 'next Monday' },
+        { ...event, title: 'Odd time', startTime: '2pm' },
+        { ...event, title: 'Odd end', endDay: '' },
+      ],
+      model: 'claude-opus-5-5',
+    });
+    await find(user);
+    const region = pane().getByRole('region', { name: 'Tasks and dates' });
+    expect(region.querySelector('img, a')).toBeNull();
+    expect(within(region).getAllByText(nasty)).toHaveLength(5);
+    const card = within(region);
+    expect(items(card, 'To do')).toHaveLength(1);
+    expect(items(card, 'To do')[0]).not.toHaveTextContent('Due');
+    expect(items(card, 'Dates')).toHaveLength(1);
+  });
+
+  it('says when a task couldn’t be added, and lets the reader try again', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiFindActions').mockResolvedValue(FOUND);
+    const card = await find(user);
+    api.failNext('saveTask', { kind: 'internal', message: 'The task couldn’t be saved.' });
+    await user.click(card.getByRole('button', { name: 'Add task: Send the signed contract' }));
+    expect(await card.findByRole('alert')).toHaveTextContent('The task couldn’t be saved.');
+    const again = card.getByRole('button', { name: 'Add task: Send the signed contract' });
+    expect(again).toBeEnabled();
+    await user.click(again);
+    expect(await card.findByRole('button', { name: 'Added: Send the signed contract' })).toBeDisabled();
+    expect(card.queryByRole('alert')).not.toBeInTheDocument();
+    expect((await api.listTasks(null, true)).filter((t) => t.title === 'Send the signed contract')).toHaveLength(1);
+  });
+
+  it('says it is looking, and drops an answer for a message the reader left', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const later = deferred<AiActions>();
+    vi.spyOn(api, 'aiFindActions').mockReturnValueOnce(later.promise);
+    await user.click(await pane().findByRole('button', { name: 'Find tasks and dates' }));
+    expect(pane().getByRole('status')).toHaveTextContent('Looking for tasks and dates…');
+    expect(pane().getByRole('button', { name: 'Find tasks and dates' })).toBeDisabled();
+    expect(pane().getByRole('button', { name: 'Check for scams' })).toBeDisabled();
+
+    await user.click((await rows()).getByRole('button', { name: /Lunch on Friday/ }));
+    await pane().findByRole('heading', { name: /Lunch on Friday/ });
+    later.resolve(FOUND);
+    await Promise.resolve();
+    expect(pane().queryByRole('region', { name: 'Tasks and dates' })).not.toBeInTheDocument();
+    expect(pane().getByRole('button', { name: 'Find tasks and dates' })).toBeEnabled();
+  });
+
+  it('explains a failure and tries again', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    api.failNext('aiFindActions', { kind: 'invalid', message: 'This message has no text to look through.' });
+    await user.click(await pane().findByRole('button', { name: 'Find tasks and dates' }));
+    const alert = within(await pane().findByRole('alert'));
+    expect(alert.getByText('This message has no text to look through.')).toBeInTheDocument();
+    await user.click(alert.getByRole('button', { name: 'Try again' }));
+    const card = within(await pane().findByRole('region', { name: 'Tasks and dates' }));
+    // The mock finds a reply to write, due two days after the message.
+    expect(items(card, 'To do')[0]).toHaveTextContent('Reply to Wanjiru Kamau');
+    expect(api.aiCalls.filter((c) => c.method === 'aiFindActions')).toEqual([{ method: 'aiFindActions', messageId: 'm1' }]);
+  });
+
+  it('answers in the mock as the engine would', async () => {
+    const { api } = await openFirst({ ai: { enabled: true } });
+    const found = await api.aiFindActions('m1');
+    expect(found.tasks).toEqual([
+      { title: 'Reply to Wanjiru Kamau', notes: 'About “Revised quotation for the Westlands office fit-out”.', due: '2026-11-15' },
+    ]);
+    expect(found.events).toEqual([]);
+    const lunch = MOCK_MESSAGES.find((m) => m.subject.startsWith('Lunch on Friday'));
+    expect((await api.aiFindActions(lunch?.id ?? '')).events).toMatchObject([{ title: 'Lunch on Friday?', startTime: '13:00', allDay: false }]);
+    await expect(api.aiFindActions('nope')).rejects.toMatchObject({ kind: 'not_found' });
+    const off = renderApp().api;
+    await expect(off.aiFindActions('m1')).rejects.toMatchObject({ kind: 'config' });
   });
 });

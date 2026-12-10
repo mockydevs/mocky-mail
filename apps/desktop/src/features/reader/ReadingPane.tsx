@@ -4,6 +4,7 @@ import { useMailApi } from '../../api/MailApiContext';
 import { errorTitle, toAppError } from '../../api/errors';
 import type {
   Account,
+  AiEventIdea,
   AppError,
   AttachmentMeta,
   Category,
@@ -60,6 +61,8 @@ export interface ReaderActions {
   onCreateRule?: ((message: MessageDetail) => void) | undefined;
   /** "Create task": a task for this message (its subject as the title). */
   onCreateTask?: ((message: MessageDetail) => void) | undefined;
+  /** "Add to calendar" on a date AI found in this message: the event editor, filled in. */
+  onAddEvent?: ((message: MessageDetail, idea: AiEventIdea) => void) | undefined;
 }
 
 interface Props extends ReaderActions {
@@ -583,6 +586,13 @@ const MessageView = forwardRef<HTMLElement, Props & { item: MessageListItem; id:
         props.onJunk && junkAction === 'junk'
           ? () => {
               props.onJunk?.(true);
+            }
+          : undefined
+      }
+      onAddEvent={
+        props.onAddEvent
+          ? (idea) => {
+              props.onAddEvent?.(message, idea);
             }
           : undefined
       }
