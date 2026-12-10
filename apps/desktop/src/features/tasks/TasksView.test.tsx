@@ -160,7 +160,6 @@ describe('tasks', () => {
     try {
       const { user } = renderApp();
       await rows();
-      await user.click(screen.getByRole('button', { name: 'Folders and accounts' }));
       await user.click(screen.getByRole('button', { name: 'Tasks' }));
       const region = within(await screen.findByRole('region', { name: 'Tasks' }));
       expect(region.queryByRole('navigation', { name: 'Task lists' })).not.toBeInTheDocument();

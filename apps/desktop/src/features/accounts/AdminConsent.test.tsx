@@ -41,7 +41,7 @@ describe('an administrator must approve Mocky Mail', () => {
 
     api.approveAdminConsent();
     await user.click(panelOf().getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('list', { name: 'All accounts' })).toBeInTheDocument();
+    expect(await screen.findByRole('navigation', { name: 'Mailboxes' })).toBeInTheDocument();
     expect(add).toHaveBeenCalledTimes(2);
   });
 

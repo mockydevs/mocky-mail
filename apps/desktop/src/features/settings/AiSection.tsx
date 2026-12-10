@@ -27,7 +27,7 @@ export function AiSection() {
 
   if (settings === null) {
     return (
-      <fieldset className="settings__group" data-section="ai">
+      <fieldset className="settings__group">
         <legend className="settings__legend">AI</legend>
         <p className="muted" role="status">
           Loading…
@@ -77,7 +77,7 @@ export function AiSection() {
   const chosen = settings.models.find((m) => m.id === settings.model);
 
   return (
-    <fieldset className="settings__group ai-settings" data-section="ai">
+    <fieldset className="settings__group ai-settings">
       <legend className="settings__legend">AI</legend>
       <p className="form-hint">
         Summaries, translations, reply drafts and scam checks by Claude, with your own Anthropic API key. Nothing is sent

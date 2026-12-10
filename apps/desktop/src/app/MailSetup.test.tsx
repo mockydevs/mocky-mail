@@ -158,14 +158,19 @@ describe('account order', () => {
 
   it('moves an account down in Settings › Accounts, and the sidebar follows', async () => {
     const { user, api } = renderApp();
-    const settings = await settingsScreen(user);
+    await rows();
     expect(sidebarAccounts()).toEqual(['Work', 'Personal']);
+    const settings = await settingsScreen(user);
     expect(settings.getByRole('button', { name: 'Move you@work.example up' })).toBeDisabled();
     await user.click(settings.getByRole('button', { name: 'Move you@work.example down' }));
+    await vi.waitFor(async () => {
+      expect((await api.listAccounts()).map((a) => a.id)).toEqual(['personal', 'work']);
+    });
+    // Back in the mail, the folders follow.
+    await user.click(screen.getByRole('button', { name: 'Mail' }));
     await vi.waitFor(() => {
       expect(sidebarAccounts()).toEqual(['Personal', 'Work']);
     });
-    expect((await api.listAccounts()).map((a) => a.id)).toEqual(['personal', 'work']);
   });
 
   it('drags an account to a new place in the sidebar', async () => {

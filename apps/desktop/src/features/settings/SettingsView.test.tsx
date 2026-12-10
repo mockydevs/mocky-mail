@@ -65,14 +65,17 @@ describe('settings', () => {
     const dialog = screen.getByRole('dialog', { name: 'Remove you@personal.example?' });
     expect(dialog).toHaveTextContent('Your mail on the server is not touched');
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(accountToggle('Personal')).toBeInTheDocument();
+    expect(region.getByText('you@personal.example')).toBeInTheDocument();
 
     await user.click(row.getByRole('button', { name: 'Remove' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove account' }));
     await vi.waitFor(() => {
-      expect(queryAccountToggle('Personal')).not.toBeInTheDocument();
+      expect(region.queryByText('you@personal.example')).not.toBeInTheDocument();
     });
-    expect(accountFolders('Work')).toBeDefined();
+    // Back in the mail, its folders are gone too.
+    await user.click(screen.getByRole('button', { name: 'Mail' }));
+    expect(queryAccountToggle('Personal')).not.toBeInTheDocument();
+    expect(accountToggle('Work')).toBeInTheDocument();
   });
 
   it('goes back to the inbox when the account whose folder was open is removed', async () => {
@@ -86,9 +89,10 @@ describe('settings', () => {
     await user.click(row.getByRole('button', { name: 'Remove' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove account' }));
     await vi.waitFor(() => {
-      expect(queryAccountToggle('Work')).not.toBeInTheDocument();
+      expect(region.queryByText('you@work.example')).not.toBeInTheDocument();
     });
     await user.click(region.getByRole('button', { name: 'Close settings' }));
+    expect(queryAccountToggle('Work')).not.toBeInTheDocument();
 
     // Not the removed account's folder, and a new message is from an account that exists.
     const inbox = await rows('Inbox');
@@ -145,6 +149,45 @@ describe('settings', () => {
     await user.clear(name);
     await user.type(name, 'Mocky Digital');
     await user.click(row.getByRole('button', { name: 'Save name' }));
+    expect(await row.findByText('Name saved.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Mail' }));
     expect(await screen.findByRole('list', { name: 'Mocky Digital' })).toBeInTheDocument();
+  });
+});
+
+describe('finding a setting', () => {
+  const sections = () => within(screen.getByRole('navigation', { name: 'Settings sections' }));
+
+  it('lists the sections and marks the one jumped to', async () => {
+    const { user } = await openSettings();
+    expect(sections().getByRole('link', { name: 'Appearance' })).toHaveAttribute('aria-current', 'true');
+    await user.click(sections().getByRole('link', { name: 'Notifications' }));
+    expect(sections().getByRole('link', { name: 'Notifications' })).toHaveAttribute('aria-current', 'true');
+    expect(sections().getByRole('link', { name: 'Appearance' })).not.toHaveAttribute('aria-current');
+  });
+
+  it('searches: only sections with the words stay, and clearing brings all back', async () => {
+    const { user, region } = await openSettings();
+    const search = region.getByRole('searchbox', { name: 'Search settings' });
+    await user.type(search, 'undo send');
+    expect(sections().getAllByRole('link').map((a) => a.textContent)).toEqual(['Sending']);
+    expect(region.getByRole('combobox', { name: 'Undo send' })).toBeVisible();
+    expect(region.queryByRole('radio', { name: 'Dark' })).not.toBeInTheDocument();
+
+    await user.clear(search);
+    await user.type(search, 'zzzz');
+    expect(region.getByRole('status')).toHaveTextContent('No settings match “zzzz”.');
+    expect(sections().queryAllByRole('link')).toHaveLength(0);
+
+    await user.clear(search);
+    expect(region.getByRole('radio', { name: 'Dark' })).toBeInTheDocument();
+    expect(sections().getByRole('link', { name: 'Accounts' })).toBeInTheDocument();
+  });
+
+  it('turns a setting on and off with a switch that is still a checkbox', async () => {
+    const { user, api, region } = await openSettings();
+    const offline = region.getByRole('checkbox', { name: /Work offline/ });
+    await user.click(offline);
+    expect((await api.getSettings()).workOffline).toBe(true);
   });
 });

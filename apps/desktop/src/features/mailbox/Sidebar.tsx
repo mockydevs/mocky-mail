@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react';
+import { Fragment, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 
 import type { Account, Folder, FolderRole } from '../../api/types';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -19,11 +19,6 @@ interface Props {
   outboxCount: number;
   onView: (view: MailView) => void;
   onCompose: () => void;
-  onSettings: () => void;
-  onContacts: () => void;
-  onCalendar: () => void;
-  /** Open Tasks; missing: no Tasks entry. */
-  onTasks?: () => void;
   /** Open "Manage folders" for an account. */
   onManageFolders: (accountId: string) => void;
   onAddAccount: () => void;
@@ -154,6 +149,11 @@ interface FolderTools {
   /** Right-click or long press on a folder. */
   onMenu: (folder: Folder, event: MouseEvent<HTMLButtonElement>) => void;
   dropFor: (folder: Folder) => DropProps | undefined;
+  /**
+   * The only account: its Inbox, Drafts and Sent are also "every account's",
+   * so they are marked while one of those is on screen.
+   */
+  single: boolean;
 }
 
 interface FolderItemsProps extends FolderTools {
@@ -161,10 +161,23 @@ interface FolderItemsProps extends FolderTools {
   depth: number;
   accountId: string;
   collapsed: ReturnType<typeof useCollapsedFolders>;
+  /** A row to put straight after the Inbox (the Outbox, when this is the only account). */
+  afterInbox?: ReactNode;
 }
 
 /** One level of an account's folder tree; parents can be collapsed. */
-function FolderItems({ nodes, depth, accountId, view, collapsed, onView, onMenu, dropFor }: FolderItemsProps) {
+function FolderItems({
+  nodes,
+  depth,
+  accountId,
+  view,
+  collapsed,
+  onView,
+  onMenu,
+  dropFor,
+  single,
+  afterInbox,
+}: FolderItemsProps) {
   return (
     <>
       {nodes.map((node) => {
@@ -174,14 +187,15 @@ function FolderItems({ nodes, depth, accountId, view, collapsed, onView, onMenu,
         const target: MailView | null = folder ? { type: 'folder', accountId, folderId: folder.id } : null;
         const drop = folder ? dropFor(folder) : undefined;
         return (
-          <li key={node.key}>
+          <Fragment key={node.key}>
+          <li>
             <div
               className={hasChildren ? 'tree-row tree-row--parent' : 'tree-row'}
               style={{ '--depth': depth } as CSSProperties}
             >
               {folder && target ? (
                 <NavButton
-                  active={sameView(view, target)}
+                  active={sameView(view, target) || (single && view.type === 'unified' && view.role === folder.role)}
                   icon={ROLE_ICONS[folder.role]}
                   label={node.label}
                   count={folderCount(folder)}
@@ -227,10 +241,13 @@ function FolderItems({ nodes, depth, accountId, view, collapsed, onView, onMenu,
                   onView={onView}
                   onMenu={onMenu}
                   dropFor={dropFor}
+                  single={single}
                 />
               </ul>
             )}
           </li>
+          {folder?.role === 'inbox' && afterInbox}
+          </Fragment>
         );
       })}
     </>
@@ -278,10 +295,6 @@ export function Sidebar({
   outboxCount,
   onView,
   onCompose,
-  onSettings,
-  onContacts,
-  onCalendar,
-  onTasks,
   onManageFolders,
   onAddAccount,
   drag = null,
@@ -331,7 +344,24 @@ export function Sidebar({
     setMenu({ folder, x, y });
   };
 
-  const tools: FolderTools = { view, onView, onMenu: openMenu, dropFor };
+  /** One account: its folders are the whole list, with no "All accounts" above them saying the same. */
+  const single = accounts.length === 1;
+  const tools: FolderTools = { view, onView, onMenu: openMenu, dropFor, single };
+  const outbox = (
+    <li key="outbox">
+      <NavButton
+        active={view.type === 'outbox'}
+        icon="outbox"
+        label="Outbox"
+        count={outboxCount}
+        suffix="waiting"
+        badge
+        onClick={() => {
+          onView({ type: 'outbox' });
+        }}
+      />
+    </li>
+  );
   const favourites = all.filter((f) => f.favorite);
   const accountName = (id: string) => {
     const account = accounts.find((a) => a.id === id);
@@ -382,6 +412,7 @@ export function Sidebar({
           </div>
         )}
 
+        {!single && (
         <div className="nav-group">
           <h2 className="nav-group__title" id="unified-title">
             All accounts
@@ -399,19 +430,7 @@ export function Sidebar({
                 }}
               />
             </li>
-            <li>
-              <NavButton
-                active={view.type === 'outbox'}
-                icon="outbox"
-                label="Outbox"
-                count={outboxCount}
-                suffix="waiting"
-                badge
-                onClick={() => {
-                  onView({ type: 'outbox' });
-                }}
-              />
-            </li>
+            {outbox}
             <li>
               <NavButton
                 active={sameView(view, unified('drafts'))}
@@ -435,6 +454,7 @@ export function Sidebar({
             </li>
           </ul>
         </div>
+        )}
 
         <div className="account-groups">
         {accounts.map((account) => {
@@ -526,7 +546,9 @@ export function Sidebar({
                     accountId={account.id}
                     collapsed={collapsed}
                     {...tools}
+                    {...(single && inbox ? { afterInbox: outbox } : {})}
                   />
+                  {single && !inbox && outbox}
                   <li>
                     <button
                       type="button"
@@ -550,24 +572,6 @@ export function Sidebar({
           <button type="button" className="nav__item nav__item--dashed" onClick={onAddAccount}>
             <Icon name="plus" />
             Add account
-          </button>
-          <button type="button" className="nav__item" onClick={onCalendar}>
-            <Icon name="calendar" />
-            Calendar
-          </button>
-          {onTasks && (
-            <button type="button" className="nav__item" onClick={onTasks}>
-              <Icon name="check" />
-              Tasks
-            </button>
-          )}
-          <button type="button" className="nav__item" onClick={onContacts}>
-            <Icon name="people" />
-            Contacts
-          </button>
-          <button type="button" className="nav__item" onClick={onSettings}>
-            <Icon name="settings" />
-            Settings
           </button>
         </div>
       </div>
