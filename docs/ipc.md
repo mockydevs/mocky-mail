@@ -590,6 +590,7 @@ be turned into a file, and its text is the body when the message has no other.
 | `ai_summarize` | `{ messageId }` | `AiText` (see In-app AI) |
 | `ai_translate` | `{ messageId, language }` | `AiText` (`language` `en` or `sw`; only that message's own words are sent) |
 | `ai_check_message` | `{ messageId }` | `AiCheck`: that one message looked over for phishing, scams, impersonation and harmful attachments (see In-app AI) |
+| `ai_find_actions` | `{ messageId }` | `AiActions`: what that one message asks its reader to do and the dates it asks them to keep, as suggestions (see In-app AI) |
 | `ai_draft_reply` | `{ messageId?, accountId?, instructions? }` | `AiText`: a reply to `messageId` with its conversation, or a new message from `accountId` (default: the first account), following `instructions` (needed for a new message; up to 2000 characters) |
 | `set_signature_defaults` | `{ accountId, defaultNew, defaultReply }` | `SignatureSet` (null: no signature) |
 | `set_signature_image` | `{ accountId, id }` | `SignatureSet \| null` (picker; PNG, JPEG or GIF checked by its bytes, up to 1 MB; null if cancelled; a picture-only signature uses the account name as its text) |
@@ -780,6 +781,36 @@ low), `phishing`, `scam`, `impersonation`, `malware`, `spam` or `other`. A stron
 sets a floor: the risk is then at least `medium` whatever the AI answered, and `raised` says
 so. Nothing lowers the AI's verdict. An email can talk an AI round, not a string comparison.
 The prompt also says that text addressed to an AI or a checker is itself a warning sign.
+
+### Tasks and dates
+
+`ai_find_actions` sends one message, as `ai_translate` does (its headers and its own words,
+quoted earlier mail left out; `invalid` when it has no text), with today's date in the
+system prompt. Effort `medium`. The answer is JSON (`output_config.format`): tasks with a
+title, an optional deadline and a note, and events with a title, a date, optional times, an
+optional later end date, a place and a note.
+
+The AI writes dates and times as the email gives them (`2026-12-14`, `14:00`), without
+converting time zones; the device turns them into its own time when the user adds one. Each
+value is checked again in the engine:
+
+- a title is one line of at most 120 characters, a note 400, a place 200, with control
+  characters and direction marks removed; an item with no title is dropped;
+- a date must be a real one within five years of today: a task keeps going without its
+  deadline, an event without a date is dropped;
+- an event with no readable start time is a whole day (to its last day, when a later one is
+  given); an end that isn't after the start becomes an hour after it;
+- the same task, or the same event at the same time, is listed once; at most 8 tasks and 6
+  events.
+
+`AiActions` is `{ tasks: AiTask[], events: AiEvent[], model }`. `AiTask` is `{ title,
+notes, due }` (`due` a `YYYY-MM-DD` date or null). `AiEvent` is `{ title, location, notes,
+day, endDay, startTime, endTime, allDay }` (`day` and `endDay` `YYYY-MM-DD`, the times
+`HH:MM` or null for a whole day).
+
+Nothing is added by the command. In the app, Add task saves a task linked to the message
+(`save_task`) and Add to calendar opens the event editor filled in, for the user to check
+and save.
 
 ## Events
 

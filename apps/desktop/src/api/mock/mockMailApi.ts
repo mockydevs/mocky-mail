@@ -164,7 +164,7 @@ export const MOCK_ADMIN_CONSENT_URL =
 
 /** One request to in-app AI, as the mock received it. */
 export interface MockAiCall {
-  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply' | 'aiCheckMessage';
+  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply' | 'aiCheckMessage' | 'aiFindActions';
   messageId: string | null;
   accountId?: string;
   language?: string;
@@ -2694,6 +2694,34 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
           advice: [],
           found,
           raised: program !== undefined,
+          model: ai.model,
+        };
+      }),
+
+    aiFindActions: (messageId) =>
+      run('aiFindActions', () => {
+        const message = aiMessage(messageId);
+        aiCalls.push({ method: 'aiFindActions', messageId });
+        const who = message.from?.name ?? message.from?.address ?? 'the sender';
+        // Dates count from the message's own date, as the real one does.
+        const day = (after: number) => new Date(((message.date ?? 0) + after * 86_400) * 1000).toISOString().slice(0, 10);
+        const meeting = /\b(lunch|meet|meeting|review|call)\b/i.test(message.subject);
+        return {
+          tasks: [{ title: `Reply to ${who}`, notes: `About “${message.subject}”.`, due: day(2) }],
+          events: meeting
+            ? [
+                {
+                  title: message.subject,
+                  location: '',
+                  notes: '',
+                  day: day(1),
+                  endDay: day(1),
+                  startTime: '13:00',
+                  endTime: '14:00',
+                  allDay: false,
+                },
+              ]
+            : [],
           model: ai.model,
         };
       }),

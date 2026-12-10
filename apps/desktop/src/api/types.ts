@@ -805,6 +805,41 @@ export interface AiCheck {
   model: string;
 }
 
+/** Something a message asks its reader to do, found by AI. */
+export interface AiTaskIdea {
+  /** A short instruction. */
+  title: string;
+  /** The detail they'll need, or empty. */
+  notes: string;
+  /** The deadline (`YYYY-MM-DD`), when the message gives one. */
+  due: string | null;
+}
+
+/** Something that happens on a date a message names, found by AI. */
+export interface AiEventIdea {
+  title: string;
+  /** As the message writes it, or empty. */
+  location: string;
+  notes: string;
+  /** The day it starts (`YYYY-MM-DD`), as the message gives it. */
+  day: string;
+  /** The day it ends: the same day unless it runs over several. */
+  endDay: string;
+  /** `HH:MM`; null for a whole day. */
+  startTime: string | null;
+  /** `HH:MM`; null for a whole day. */
+  endTime: string | null;
+  allDay: boolean;
+}
+
+/** What Find tasks and dates gives back: suggestions, nothing added. */
+export interface AiActions {
+  tasks: AiTaskIdea[];
+  events: AiEventIdea[];
+  /** The model that answered. */
+  model: string;
+}
+
 /** A draft to write: a reply to `messageId`, or a new message from `accountId`. */
 export interface AiDraftTarget {
   messageId?: string | null;
@@ -1269,6 +1304,8 @@ export interface MailApi {
   aiTranslate(messageId: string, language: AiLanguage): Promise<AiText>;
   /** One message looked over for phishing, scams, impersonation and harmful attachments. */
   aiCheckMessage(messageId: string): Promise<AiCheck>;
+  /** What one message asks its reader to do, and the dates it asks them to keep. */
+  aiFindActions(messageId: string): Promise<AiActions>;
   /** A draft in the user's own voice. */
   aiDraftReply(target: AiDraftTarget): Promise<AiText>;
   setSignatureDefaults(accountId: string, defaultNew: string | null, defaultReply: string | null): Promise<SignatureSet>;

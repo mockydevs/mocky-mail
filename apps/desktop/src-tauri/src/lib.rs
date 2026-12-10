@@ -282,6 +282,7 @@ pub fn run() {
             commands::ai_summarize,
             commands::ai_translate,
             commands::ai_check_message,
+            commands::ai_find_actions,
             commands::ai_draft_reply,
             commands::delete_signature,
             commands::set_signature_defaults,

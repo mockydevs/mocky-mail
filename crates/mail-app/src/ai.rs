@@ -26,8 +26,10 @@ use crate::Ctx;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
+mod actions;
 mod check;
 
+pub use actions::{AiActions, AiEvent, AiTask, ai_find_actions};
 pub use check::{AiCheck, Risk, ai_check_message};
 
 const SETTINGS_KEY: &str = "ai";

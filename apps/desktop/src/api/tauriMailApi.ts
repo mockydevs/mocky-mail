@@ -149,6 +149,7 @@ export function createTauriMailApi(): MailApi {
     aiSummarize: (messageId) => call('ai_summarize', { messageId }),
     aiTranslate: (messageId, language) => call('ai_translate', { messageId, language }),
     aiCheckMessage: (messageId) => call('ai_check_message', { messageId }),
+    aiFindActions: (messageId) => call('ai_find_actions', { messageId }),
     aiDraftReply: (target) =>
       call('ai_draft_reply', {
         messageId: target.messageId ?? null,

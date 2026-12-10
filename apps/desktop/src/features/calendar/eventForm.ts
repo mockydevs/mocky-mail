@@ -1,6 +1,6 @@
 import type { CalendarEvent, EventInput, RepeatRule, ShowAs } from '../../api/types';
 import { entryFor, parseRecipients } from '../compose/recipients';
-import { DAY, dayKey, deviceZone, eventDays, fromInputs, timeValue, utcMidnight, type DayKey } from './calendarTime';
+import { DAY, dayKey, deviceZone, eventDays, fromDayKey, fromInputs, timeValue, utcMidnight, type DayKey } from './calendarTime';
 import { weekdaysRule } from './repeatRule';
 
 /** Reminder choices in the editor, minutes before (-1: none). */
@@ -110,6 +110,41 @@ export function newForm(
     attendees: '',
     invited: [],
     occurrence: null,
+  };
+}
+
+/** A new event to start filled in: "Add to calendar" on a date found in a message. */
+export interface EventDraft {
+  /** Tells one request from the next, so the same date can be added twice. */
+  key: string;
+  title: string;
+  location: string;
+  notes: string;
+  day: DayKey;
+  /** The last day (the same day unless it runs over several). */
+  endDay: DayKey;
+  /** `HH:MM`; null for a whole day. */
+  startTime: string | null;
+  /** `HH:MM`; null: an hour after the start. */
+  endTime: string | null;
+}
+
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The editor's form for a draft: a new event with the draft's words and times. */
+export function draftForm(draft: EventDraft, calendarId: string, now: Date, reminder: number): Form {
+  const start = draft.startTime !== null && CLOCK.test(draft.startTime) ? draft.startTime : null;
+  const [h = 0, m = 0] = (start ?? '').split(':').map(Number);
+  const form = newForm(fromDayKey(draft.day), calendarId, now, reminder, start === null ? undefined : h * 60 + m, 60, start === null);
+  const endDay = draft.endDay > draft.day ? draft.endDay : draft.day;
+  const end = start !== null && draft.endTime !== null && CLOCK.test(draft.endTime) ? draft.endTime : null;
+  return {
+    ...form,
+    title: draft.title,
+    location: draft.location,
+    notes: draft.notes,
+    // An end the draft gives, when it comes after the start.
+    ...(start === null ? { endDay } : end !== null && (endDay > draft.day || end > start) ? { endDay, endTime: end } : {}),
   };
 }
 

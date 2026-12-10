@@ -501,6 +501,7 @@ export function createHttpMailApi(options: HttpMailApiOptions): HttpMailApi {
     aiSummarize: () => Promise.reject(notInBrowser('AI')),
     aiTranslate: () => Promise.reject(notInBrowser('AI')),
     aiCheckMessage: () => Promise.reject(notInBrowser('AI')),
+    aiFindActions: () => Promise.reject(notInBrowser('AI')),
     aiDraftReply: () => Promise.reject(notInBrowser('AI')),
     setSignatureDefaults: (accountId, defaultNew, defaultReply) =>
       call('set_signature_defaults', { accountId, defaultNew, defaultReply }),

@@ -532,7 +532,7 @@ fn schema() -> Value {
 
 /// One line of the AI's writing, safe to show: no control characters or
 /// direction marks, one run of spaces at most, not too long.
-fn line(text: &str, max: usize) -> String {
+pub(super) fn line(text: &str, max: usize) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
     cut(&display_safe(&one), max)
 }
