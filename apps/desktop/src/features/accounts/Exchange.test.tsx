@@ -45,7 +45,7 @@ describe('adding an Exchange Server account', () => {
     expect(form.getByLabelText('Password')).toHaveValue('');
     gate.resolve();
 
-    expect(await screen.findByRole('list', { name: 'All accounts' })).toBeInTheDocument();
+    expect(await screen.findByRole('navigation', { name: 'Mailboxes' })).toBeInTheDocument();
     const added = (await api.listAccounts()).find((a) => a.email === 'wanjiru@corp.example');
     expect(added).toMatchObject({ auth: 'exchange', protocol: 'ews', imap: { host: 'mail.corp.example', port: 443 } });
   });

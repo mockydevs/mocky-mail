@@ -2533,66 +2533,137 @@ kbd {
   }
 }
 
-/* Settings */
+/* Settings: a list of sections beside one column of settings. */
 .settings {
   flex: 1 1 auto;
   display: flex;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--surface);
 }
 
+.settings__rail {
+  flex: 0 0 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 18px 12px;
+  background: var(--list);
+  border-right: 1px solid var(--border);
+}
 
 .settings__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 0 0 12px;
 }
 
 .settings__title {
   font-family: Fraunces, Georgia, serif;
   font-weight: 600;
-  font-size: 22px;
+  font-size: 24px;
+}
+
+.settings__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.settings__search:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.settings__search-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  outline: none;
+}
+
+.settings__nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings__nav-item {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.settings__nav-item:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.settings__nav-item[aria-current='true'] {
+  background: var(--sel-bg);
+  color: var(--sel-text);
+  font-weight: 600;
 }
 
 .settings__body {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 32px;
+  padding: 32px clamp(20px, 5vw, 64px) 48px;
 }
 
-/* Wide windows: sections flow into columns instead of one narrow strip. */
-.settings__columns {
-  columns: 420px auto;
-  column-gap: 16px;
-}
-
-@media (max-width: 640px) {
+@media (prefers-reduced-motion: no-preference) {
   .settings__body {
-    padding: 12px 12px 24px;
+    scroll-behavior: smooth;
   }
 }
 
-
-.settings__group {
-  margin: 0 0 16px;
-  padding: 16px 20px 20px;
-  border: 1px solid var(--border-soft);
-  border-radius: 12px;
-  background: var(--surface);
-  break-inside: avoid;
+/* One column: a line of settings is never wider than is easy to read. */
+.settings__columns {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  max-width: 760px;
 }
 
-/* Accounts and signatures need the room: across every column. */
-.settings__group--wide {
-  column-span: all;
+.settings__empty {
+  margin: 0 0 24px;
+  color: var(--muted);
+}
+
+.settings__group {
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 36px;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  scroll-margin-top: 24px;
+}
+
+.settings__group[hidden],
+.settings__anchor[hidden] {
+  display: none;
 }
 
 .settings__legend {
@@ -2600,9 +2671,204 @@ kbd {
   float: left;
   width: 100%;
   padding: 0;
-  margin-bottom: 8px;
-  font-size: 15px;
-  font-weight: 700;
+  margin-bottom: 10px;
+  font-family: Fraunces, Georgia, serif;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+/* A setting: its name on the left, its control on the right, a line above. */
+.setting,
+.settings__group > .form-field {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+}
+
+.setting,
+.settings__group > .form-field,
+.settings__group > .choice-row,
+.settings__group > .choice:has(> input[type='checkbox']) {
+  padding: 12px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.setting--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.setting--stack > .setting__name {
+  margin-bottom: 4px;
+}
+
+.setting__name,
+.settings__group > .form-field > .form-field__label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.settings__group > .form-field > select.field {
+  flex: 0 1 260px;
+}
+
+.settings__group > .form-field > .field:not(select) {
+  flex: 1 1 100%;
+}
+
+.settings__group > .form-hint {
+  max-width: 64ch;
+  margin: -4px 0 10px;
+}
+
+.settings__group > .choice,
+.settings__group > .choice-row > .choice {
+  align-items: center;
+  gap: 16px;
+}
+
+.settings__group > .choice-row > .choice {
+  flex: 1 1 auto;
+}
+
+/* On or off: a switch at the end of the line. */
+.settings__group > .choice > input[type='checkbox'],
+.settings__group > .choice-row > .choice > input[type='checkbox'] {
+  appearance: none;
+  order: 2;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0 0 0 auto;
+  border-radius: 999px;
+  background-color: var(--faint);
+  background-image: radial-gradient(circle, #fff 0 8px, transparent 8.5px);
+  background-size: 24px 24px;
+  background-repeat: no-repeat;
+  background-position: 0 50%;
+  cursor: pointer;
+  transition:
+    background-position 0.15s,
+    background-color 0.15s;
+}
+
+.settings__group > .choice > input[type='checkbox']:checked,
+.settings__group > .choice-row > .choice > input[type='checkbox']:checked {
+  background-color: var(--primary);
+  background-position: 16px 50%;
+}
+
+.settings__group > .choice > input[type='checkbox']:disabled,
+.settings__group > .choice-row > .choice > input[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A few short choices side by side. */
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--chrome);
+}
+
+.seg__item {
+  position: relative;
+  display: flex;
+  cursor: pointer;
+}
+
+.seg__item input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.seg__item span {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.seg__item input:checked + span {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 16%);
+}
+
+.seg__item input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 900px) {
+  .settings__rail {
+    flex-basis: 200px;
+  }
+}
+
+/* Phones: the sections become a row of chips above the settings. */
+@media (max-width: 640px) {
+  .settings {
+    flex-direction: column;
+  }
+
+  .settings__rail {
+    flex: none;
+    gap: 10px;
+    padding: 12px 12px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .settings__nav {
+    flex: none;
+    flex-direction: row;
+    gap: 6px;
+    overflow: auto hidden;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+
+  .settings__nav-item {
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .settings__body {
+    padding: 20px 16px 32px;
+  }
+
+  .seg {
+    display: flex;
+  }
+
+  .seg__item {
+    flex: 1 1 auto;
+  }
+
+  .seg__item span {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 40px;
+  }
 }
 
 .account-list {
@@ -6697,4 +6963,111 @@ button.contact-row:hover,
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* The bar that switches between Mail, Calendar, Contacts, Tasks and Settings:
+   icons down the left edge on computers, tabs along the bottom on phones. */
+.app-rail {
+  flex: 0 0 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 0;
+  background: var(--chrome);
+  border-right: 1px solid var(--border);
+}
+
+.app-rail__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.app-rail__item:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.app-rail__item[aria-current='page'] {
+  background: var(--sel-bg);
+  color: var(--sel-text);
+}
+
+/* Settings sits apart, at the foot of the bar. */
+.app-rail__item--last {
+  margin-top: auto;
+}
+
+.app-rail--tabs {
+  flex: none;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+  padding: 4px 8px calc(4px + var(--safe-bottom));
+  border-right: 0;
+  border-top: 1px solid var(--border);
+}
+
+.app-rail--tabs .app-rail__item {
+  flex: 1 1 0;
+  width: auto;
+  height: auto;
+  min-height: 52px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.app-rail--tabs .app-rail__item[aria-current='page'] {
+  background: transparent;
+  font-weight: 700;
+}
+
+.app-rail--tabs .app-rail__item--last {
+  margin-top: 0;
+}
+
+/* Beside the bar, the folders are a lighter panel. */
+.sidebar {
+  background: var(--list);
+}
+
+.list {
+  background: var(--surface);
+}
+
+/* Each account is a card; the open one shows its folders under it. */
+.sidebar .account-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+}
+
+.sidebar .account-toggle:hover {
+  background: var(--row-hover);
+}
+
+@media (max-width: 640px) {
+  /* The tabs take the bottom edge: what floats sits above them. */
+  .app--tabs .fab {
+    bottom: calc(76px + var(--safe-bottom));
+  }
+
+  .app--tabs .toast,
+  .app--tabs .toasts {
+    bottom: calc(144px + var(--safe-bottom));
+  }
+
+  .app--tabs .panes--phone .list__scroll {
+    padding-bottom: 88px;
+  }
 }

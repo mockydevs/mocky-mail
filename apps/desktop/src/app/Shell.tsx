@@ -75,6 +75,7 @@ import { Icon } from '../ui/Icon';
 import { StatusBar } from './StatusBar';
 import { syncSummary, type SyncSummary } from './sync';
 import { usePhone, usePhoneBack } from './usePhone';
+import { AppRail, type AppArea } from './AppRail';
 import { Toast } from './Toast';
 import { TopBar } from './TopBar';
 import { NOTICE_MS, useToasts, type Notice } from './useToasts';
@@ -1604,9 +1605,29 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
     ? `panes panes--phone ${reading ? 'panes--reading' : 'panes--listing'}`
     : `panes${screen.kind === 'mail' && pane !== 'right' ? ` panes--${pane}` : ''}`;
 
+  /** The part of the app on screen, for the bar that switches between them. */
+  const area: AppArea | null =
+    screen.kind === 'compose' ? 'mail' : screen.kind === 'addAccount' ? null : screen.kind;
+  const openArea = (next: AppArea) => {
+    setDrawer(false);
+    show({ kind: next });
+  };
+  /**
+   * Computers: the folders sit beside the mail only. Calendar, Contacts, Tasks
+   * and Settings have lists of their own there, and Mail in the bar leads back.
+   */
+  const folders = area === 'mail' || area === null;
+  /** Phones: the tabs along the bottom, out of the way while reading, writing or picking messages. */
+  const tabs =
+    phone &&
+    accounts.length > 0 &&
+    screen.kind !== 'compose' &&
+    screen.kind !== 'addAccount' &&
+    !(screen.kind === 'mail' && (reading || selecting));
+
   return (
     <FileTasksProvider value={files.tasks}>
-    <div className={phone && reading && screen.kind === 'mail' ? 'app app--reading' : 'app'}>
+    <div className={`app${phone && reading && screen.kind === 'mail' ? ' app--reading' : ''}${tabs ? ' app--tabs' : ''}`}>
       <TopBar
         search={searchInput}
         searchField={searchRef}
@@ -1661,7 +1682,8 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
       )}
       <UpdateBanner />
       <div className="workspace">
-        {(!phone || drawer) && (
+        {!phone && <AppRail current={area} onOpen={openArea} />}
+        {(phone ? drawer : folders) && (
           <div className={phone ? 'drawer' : 'sidebar-slot'}>
             <Sidebar
               view={view}
@@ -1701,22 +1723,6 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
                 setDrawer(false);
                 newMessage();
               }}
-              onSettings={() => {
-                setDrawer(false);
-                show({ kind: 'settings' });
-              }}
-              onContacts={() => {
-                setDrawer(false);
-                show({ kind: 'contacts' });
-              }}
-              onCalendar={() => {
-                setDrawer(false);
-                show({ kind: 'calendar' });
-              }}
-              onTasks={() => {
-                setDrawer(false);
-                show({ kind: 'tasks' });
-              }}
               onManageFolders={(accountId) => {
                 setDrawer(false);
                 setManaging(accountId);
@@ -1745,6 +1751,7 @@ export function Shell({ now = nowSeconds }: { now?: () => number }) {
           </button>
         )}
       </div>
+      {tabs && <AppRail phone current={area} onOpen={openArea} />}
       <StatusBar
         sync={summary}
         outbox={outboxActive}

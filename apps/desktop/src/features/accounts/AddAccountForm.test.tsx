@@ -192,7 +192,7 @@ describe('adding an account', () => {
     expect(google.compareDocumentPosition(field('Email address')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(google);
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({ email: '', provider: 'google' }));
-    expect(await screen.findByRole('list', { name: 'All accounts' })).toBeInTheDocument();
+    expect(await screen.findByRole('navigation', { name: 'Mailboxes' })).toBeInTheDocument();
   });
 
   it('shows that sign-in is under way until the provider answers', async () => {
@@ -219,7 +219,7 @@ describe('adding an account', () => {
     await screen.findByRole('heading', { name: 'Welcome to Mocky Mail' });
     await user.type(field('Email address'), 'don@outlook.com');
     await user.click(within(form()).getByRole('button', { name: 'Continue with Microsoft' }));
-    expect(await screen.findByRole('list', { name: 'All accounts' })).toBeInTheDocument();
+    expect(await screen.findByRole('navigation', { name: 'Mailboxes' })).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'don@outlook.com' })).toBeInTheDocument();
   });
 
