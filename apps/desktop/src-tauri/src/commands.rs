@@ -1196,6 +1196,15 @@ pub async fn ai_summarize(
     mail_app::ai::ai_summarize(&ctx, message_id).await
 }
 
+/// `ai_check_message`: a message looked over for scams.
+#[tauri::command]
+pub async fn ai_check_message(
+    ctx: State<'_, Ctx>,
+    message_id: String,
+) -> AppResult<mail_app::ai::AiCheck> {
+    mail_app::ai::ai_check_message(&ctx, message_id).await
+}
+
 /// `ai_translate`: a message's text in English or Swahili.
 #[tauri::command]
 pub async fn ai_translate(

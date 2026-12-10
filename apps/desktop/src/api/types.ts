@@ -779,6 +779,32 @@ export interface AiText {
 /** Languages AI translates into. */
 export type AiLanguage = 'en' | 'sw';
 
+/** How risky a message looks to Check for scams. */
+export type AiRisk = 'low' | 'medium' | 'high';
+
+/**
+ * What Check for scams gives back. Every string is plain text: `found` is
+ * what the app's own checks saw on the device, the rest is the AI's.
+ */
+export interface AiCheck {
+  /** The AI's verdict, raised when the device's findings ask for it. */
+  risk: AiRisk;
+  /** `none`, `phishing`, `scam`, `impersonation`, `malware`, `spam` or `other`. */
+  kind: string;
+  /** One or two sentences. */
+  summary: string;
+  /** What the AI noticed. */
+  reasons: string[];
+  /** What the AI suggests doing. */
+  advice: string[];
+  /** What Mocky Mail's own checks found. */
+  found: string[];
+  /** The device's findings raised the AI's verdict. */
+  raised: boolean;
+  /** The model that answered. */
+  model: string;
+}
+
 /** A draft to write: a reply to `messageId`, or a new message from `accountId`. */
 export interface AiDraftTarget {
   messageId?: string | null;
@@ -1241,6 +1267,8 @@ export interface MailApi {
   aiSummarize(messageId: string): Promise<AiText>;
   /** A message's text in English or Swahili. */
   aiTranslate(messageId: string, language: AiLanguage): Promise<AiText>;
+  /** One message looked over for phishing, scams, impersonation and harmful attachments. */
+  aiCheckMessage(messageId: string): Promise<AiCheck>;
   /** A draft in the user's own voice. */
   aiDraftReply(target: AiDraftTarget): Promise<AiText>;
   setSignatureDefaults(accountId: string, defaultNew: string | null, defaultReply: string | null): Promise<SignatureSet>;

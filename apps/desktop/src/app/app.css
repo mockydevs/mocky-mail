@@ -6932,6 +6932,41 @@ button.contact-row:hover,
   color: var(--error-text);
 }
 
+.ai-tools__card--medium {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.ai-tools__card--medium .ai-tools__title {
+  color: var(--warn-text);
+}
+
+.ai-tools__card--high {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+}
+
+.ai-tools__card--high .ai-tools__title {
+  color: var(--error-text);
+  font-size: 14px;
+}
+
+.ai-tools__subtitle {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ai-tools__list {
+  list-style: disc;
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .ai-tools__card p {
   margin: 0 0 6px;
 }

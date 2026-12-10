@@ -80,7 +80,7 @@ export function AiSection() {
     <fieldset className="settings__group ai-settings">
       <legend className="settings__legend">AI</legend>
       <p className="form-hint">
-        Summaries, translations and reply drafts written by Claude, with your own Anthropic API key. Nothing is sent
+        Summaries, translations, reply drafts and scam checks by Claude, with your own Anthropic API key. Nothing is sent
         until you press an AI button. Then only what that button needs goes to Anthropic: the conversation, and for
         drafts a few of your sent messages so it writes like you. Encrypted mail is never sent. Anthropic bills your
         account for what you use.

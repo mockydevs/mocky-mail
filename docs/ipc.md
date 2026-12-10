@@ -589,6 +589,7 @@ be turned into a file, and its text is the body when the message has no other.
 | `test_ai_key` | `{ apiKey?, model? }` | `{ model }` (the model's name: asks Anthropic for that model with the key typed, or the stored one, which costs nothing; nothing is stored. Errors as below) |
 | `ai_summarize` | `{ messageId }` | `AiText` (see In-app AI) |
 | `ai_translate` | `{ messageId, language }` | `AiText` (`language` `en` or `sw`; only that message's own words are sent) |
+| `ai_check_message` | `{ messageId }` | `AiCheck`: that one message looked over for phishing, scams, impersonation and harmful attachments (see In-app AI) |
 | `ai_draft_reply` | `{ messageId?, accountId?, instructions? }` | `AiText`: a reply to `messageId` with its conversation, or a new message from `accountId` (default: the first account), following `instructions` (needed for a new message; up to 2000 characters) |
 | `set_signature_defaults` | `{ accountId, defaultNew, defaultReply }` | `SignatureSet` (null: no signature) |
 | `set_signature_image` | `{ accountId, id }` | `SignatureSet \| null` (picker; PNG, JPEG or GIF checked by its bytes, up to 1 MB; null if cancelled; a picture-only signature uses the account name as its text) |
@@ -747,6 +748,38 @@ Anthropic's message. A refusal is `invalid`, an empty answer `connect`; an answe
 length limit comes back with `truncated`.
 
 `AiText` is `{ text, html, model, truncated, leftOut }`.
+
+### Check for scams
+
+`ai_check_message` works in two layers. First the app's own checks, on the device, each a
+sentence in `AiCheck.found`:
+
+- strong (rare in honest mail): the sender's name shows an address at another site than the
+  real one; a link written as `https://bank.example@other.example`; an attachment that is a
+  program or script (`.exe`, `.js`, `.scr`, `.bat`, `.lnk` and the like, by its last ending);
+- notes: a reply address at another site; a contact's name on an address that isn't theirs;
+  DMARC failed, or SPF failed with no passing DKIM signature (from the topmost
+  `Authentication-Results` header, the receiving server's); a link whose text shows another
+  site than it opens (the rule the reading pane's link titles use), one to a bare IP address
+  or a punycode name; an attachment that is a disk image, a web page or a macro document. At
+  most three of each kind are listed.
+
+Then the AI gets those facts in `<facts>`, whether the sender is in the contacts, the sender
+checks recorded, and the message in `<message>`: From, Reply-To, To, date, subject,
+attachment names with type and size (never their contents), up to 40 links as "what it
+shows -> the address it opens", and the text (from the HTML when there is one, so link
+addresses are in it; at most 20 000 characters). Effort `medium`. The answer is asked for as
+JSON (`output_config.format`, a JSON schema) and every value is checked again: an unknown
+risk or an empty summary is `connect`, an unknown kind becomes `other`, control characters
+and direction marks are removed, and at most 6 reasons and 4 pieces of advice of 240
+characters are kept.
+
+`AiCheck` is `{ risk: 'low' | 'medium' | 'high', kind, summary, reasons: string[], advice:
+string[], found: string[], raised, model }`. `kind` is `none` (always, when the risk is
+low), `phishing`, `scam`, `impersonation`, `malware`, `spam` or `other`. A strong finding
+sets a floor: the risk is then at least `medium` whatever the AI answered, and `raised` says
+so. Nothing lowers the AI's verdict. An email can talk an AI round, not a string comparison.
+The prompt also says that text addressed to an AI or a checker is itself a warning sign.
 
 ## Events
 

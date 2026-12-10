@@ -778,6 +778,69 @@ fn tidy_text(text: &str) -> String {
     out
 }
 
+/// A link in an HTML message: the words it shows and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// What the reader sees, on one line (a picture's description counts).
+    pub text: String,
+    /// The address it opens, as written.
+    pub address: String,
+}
+
+/// The links of cleaned HTML (see [`clean`]), in the order they appear,
+/// for comparing what each shows with where it goes.
+#[must_use]
+pub fn links(html: &str) -> Vec<Link> {
+    fn close(open: &mut Option<Link>, out: &mut Vec<Link>) {
+        if let Some(mut link) = open.take() {
+            link.text = link.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push(link);
+        }
+    }
+    let mut out = Vec::new();
+    let mut open: Option<Link> = None;
+    for piece in pieces(html) {
+        let tag = match piece {
+            Piece::Text(text) => {
+                if let Some(link) = &mut open {
+                    link.text.push_str(&unescape(text));
+                }
+                continue;
+            }
+            Piece::Tag(tag) => tag,
+        };
+        let (closing, name) = tag_name(tag);
+        match (closing, name.as_str()) {
+            (false, "a") => {
+                close(&mut open, &mut out);
+                let address = attribute(tag, "href").map(unescape).unwrap_or_default();
+                let address = address.trim();
+                if !address.is_empty() {
+                    open = Some(Link {
+                        text: String::new(),
+                        address: address.to_owned(),
+                    });
+                }
+            }
+            (true, "a") => close(&mut open, &mut out),
+            (false, "img") => {
+                if let (Some(link), Some(alt)) = (&mut open, attribute(tag, "alt")) {
+                    link.text.push(' ');
+                    link.text.push_str(&unescape(alt));
+                    link.text.push(' ');
+                }
+            }
+            _ => {
+                if let Some(link) = &mut open {
+                    link.text.push(' ');
+                }
+            }
+        }
+    }
+    close(&mut open, &mut out);
+    out
+}
+
 /// A link address as it would be written out, for comparing with its text.
 fn bare_url(url: &str) -> String {
     let lower = url.trim().to_lowercase();
@@ -882,6 +945,36 @@ pub fn html_to_text(html: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_links_with_what_they_show() {
+        let html = cleaned(concat!(
+            r#"<p>Pay at <a href="https://paypa1-login.example/x?a=1&amp;b=2"><b>www.paypal.com</b>
+  now</a> or "#,
+            r#"<a href="mailto:help@bank.example">write</a> <a>no address</a> "#,
+            r#"<a href="https://shop.example/"><img src="cid:a" alt="Shop &amp; save"></a></p>"#,
+        ));
+        assert_eq!(
+            links(&html),
+            vec![
+                Link {
+                    text: "www.paypal.com now".into(),
+                    address: "https://paypa1-login.example/x?a=1&b=2".into()
+                },
+                Link {
+                    text: "write".into(),
+                    address: "mailto:help@bank.example".into()
+                },
+                Link {
+                    text: "Shop & save".into(),
+                    address: "https://shop.example/".into()
+                },
+            ]
+        );
+        assert!(links("just words").is_empty());
+        // An unclosed link still counts.
+        assert_eq!(links(r#"<a href="https://a.example">open"#).len(), 1);
+    }
 
     fn cleaned(html: &str) -> String {
         clean(html).as_str().to_owned()
