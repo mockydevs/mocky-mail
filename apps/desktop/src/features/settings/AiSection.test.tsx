@@ -18,8 +18,8 @@ async function openAi(options: Parameters<typeof renderApp>[0] = {}) {
 describe('Settings › AI', () => {
   it('starts off, explains what is sent, and needs a key to turn on', async () => {
     const { group } = await openAi();
-    expect(group.getByText(/^Summaries, translations and reply drafts/)).toHaveTextContent('Encrypted mail is never sent.');
-    expect(group.getByText(/^Summaries, translations and reply drafts/)).toHaveTextContent('Nothing is sent until you press an AI button.');
+    expect(group.getByText(/^Summaries, translations, reply drafts and scam checks/)).toHaveTextContent('Encrypted mail is never sent.');
+    expect(group.getByText(/^Summaries, translations, reply drafts and scam checks/)).toHaveTextContent('Nothing is sent until you press an AI button.');
     const toggle = group.getByLabelText('Use AI in Mocky Mail');
     expect(toggle).not.toBeChecked();
     expect(toggle).toBeDisabled();

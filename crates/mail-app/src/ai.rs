@@ -16,15 +16,19 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use mail_core::folders::FolderRole;
-use mail_core::message::{Mailbox, parse_body};
+use mail_core::message::{Mailbox, MessageBody, parse_body};
 use mail_core::rich::html_to_text;
-use mail_store::{ListQuery, MessageListItem};
+use mail_store::{ListQuery, MessageListItem, StoredMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Ctx;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+
+mod check;
+
+pub use check::{AiCheck, Risk, ai_check_message};
 
 const SETTINGS_KEY: &str = "ai";
 /// Keyring entry holding the Anthropic API key.
@@ -364,13 +368,56 @@ fn looks_encrypted(raw: &[u8]) -> bool {
 /// Ask Claude once (with a couple of retries when Anthropic is busy):
 /// the text it wrote, and whether it stopped at the length limit.
 async fn ask(ready: &Ready, system: &str, user: &str, effort: &str) -> AppResult<(String, bool)> {
+    read_answer(&request(ready, system, user, effort, None).await?)
+}
+
+/// Ask Claude for an answer in a fixed shape (`schema`, a JSON schema):
+/// the JSON it wrote. The caller still checks every value: the shape is
+/// promised, what is in it is not.
+///
+/// # Errors
+/// As [`ask`]; `connect` when the answer was cut off or isn't JSON.
+async fn ask_json(
+    ready: &Ready,
+    system: &str,
+    user: &str,
+    effort: &str,
+    schema: Value,
+) -> AppResult<Value> {
+    let answer = request(ready, system, user, effort, Some(schema)).await?;
+    let (text, truncated) = read_answer(&answer)?;
+    if truncated {
+        return Err(AppError::new(
+            "connect",
+            "The AI's answer was cut off. Try again.",
+        ));
+    }
+    serde_json::from_str(&text)
+        .map_err(|_| AppError::new("connect", "The AI's answer couldn't be read. Try again."))
+}
+
+/// One Messages API request: the answer as Anthropic sent it.
+async fn request(
+    ready: &Ready,
+    system: &str,
+    user: &str,
+    effort: &str,
+    schema: Option<Value>,
+) -> AppResult<Value> {
     let fallback = ready.model != "claude-haiku-5-5";
+    let mut output = json!({ "effort": effort });
+    if let (Some(schema), Some(fields)) = (schema, output.as_object_mut()) {
+        fields.insert(
+            "format".to_owned(),
+            json!({ "type": "json_schema", "schema": schema }),
+        );
+    }
     let mut body = json!({
         "model": ready.model,
         "max_tokens": MAX_TOKENS,
         "system": system,
         "messages": [{ "role": "user", "content": user }],
-        "output_config": { "effort": effort },
+        "output_config": output,
     });
     if fallback && let Some(fields) = body.as_object_mut() {
         fields.insert("fallbacks".to_owned(), json!("default"));
@@ -417,11 +464,10 @@ async fn ask(ready: &Ready, system: &str, user: &str, effort: &str) -> AppResult
             }
         }
     };
-    let answer: Value = response
+    response
         .json()
         .await
-        .map_err(|_| AppError::new("connect", "Anthropic's answer was cut off. Try again."))?;
-    read_answer(&answer)
+        .map_err(|_| AppError::new("connect", "Anthropic's answer was cut off. Try again."))
 }
 
 /// The text of a Messages API answer.
@@ -567,7 +613,7 @@ fn cut(text: &str, max: usize) -> String {
 /// Our own tags written inside an email can't close or open the ones the
 /// email is wrapped in.
 fn defuse(text: &str) -> String {
-    const OURS: [&str; 10] = [
+    const OURS: [&str; 12] = [
         "<message",
         "</message",
         "<conversation",
@@ -578,6 +624,8 @@ fn defuse(text: &str) -> String {
         "</my_writing",
         "<example",
         "</example",
+        "<facts",
+        "</facts",
     ];
     let lower = text.to_ascii_lowercase();
     text.char_indices()
@@ -623,8 +671,9 @@ struct Prepared {
     words: String,
 }
 
-/// A message's text, refusing encrypted mail.
-async fn prepare(state: &AppState, id: &str) -> AppResult<Prepared> {
+/// A message as it arrived, for the AI: what the list knows, its bytes
+/// and its parts. Encrypted mail is refused.
+async fn opened(state: &AppState, id: &str) -> AppResult<(StoredMessage, Vec<u8>, MessageBody)> {
     let stored = state.store.get_message(id)?;
     if stored.item.encrypted {
         return Err(AppError::invalid(
@@ -638,6 +687,12 @@ async fn prepare(state: &AppState, id: &str) -> AppResult<Prepared> {
         ));
     }
     let body = parse_body(&raw).map_err(|e| AppError::internal(e.to_string()))?;
+    Ok((stored, raw, body))
+}
+
+/// A message's text, refusing encrypted mail.
+async fn prepare(state: &AppState, id: &str) -> AppResult<Prepared> {
+    let (stored, _, body) = opened(state, id).await?;
     let text = match (body.text, body.html) {
         (Some(text), _) if !text.trim().is_empty() => text,
         (_, Some(html)) => html_to_text(&html),

@@ -574,8 +574,20 @@ const MessageView = forwardRef<HTMLElement, Props & { item: MessageListItem; id:
     />
   );
 
-  // Summaries and translations, when the user turned AI on.
-  const aiTools = <AiTools key={message.id} message={message} />;
+  // Summaries, translations and the scam check, when the user turned AI on.
+  const aiTools = (
+    <AiTools
+      key={message.id}
+      message={message}
+      onJunk={
+        props.onJunk && junkAction === 'junk'
+          ? () => {
+              props.onJunk?.(true);
+            }
+          : undefined
+      }
+    />
+  );
 
   const textBody = (
     <div className="reader__text">

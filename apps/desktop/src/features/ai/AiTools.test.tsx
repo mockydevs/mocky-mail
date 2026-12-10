@@ -1,10 +1,10 @@
 import { screen, within } from '@testing-library/react';
 import { vi } from 'vitest';
 
-import type { AiText } from '../../api/types';
+import type { AiCheck, AiText } from '../../api/types';
 import { MOCK_MESSAGES } from '../../api/mock/mockData';
 import { MOCK_SECURITY_MESSAGES } from '../../api/mock/mockSecurity';
-import { deferred, reader, renderApp, rows, unified } from '../../test/renderApp';
+import { accountFolders, deferred, reader, renderApp, rows, unified } from '../../test/renderApp';
 
 const pane = () => within(reader());
 
@@ -121,5 +121,159 @@ describe('AI in the reading pane', () => {
     await group.findByText('Key saved in your system keychain. AI is on.');
     await user.click(unified().getByRole('button', { name: /^Inbox/ }));
     expect(await pane().findByRole('toolbar', { name: 'AI' })).toBeInTheDocument();
+  });
+});
+
+const PHISH: AiCheck = {
+  risk: 'high',
+  kind: 'phishing',
+  summary: 'It asks you to sign in on a page that isn’t the bank’s.',
+  reasons: ['The link opens login-verify.example, not the bank.', 'It gives you 24 hours.'],
+  advice: ['Don’t open the link.', 'Call the bank on the number on your card.'],
+  found: ['A link shows www.kcbgroup.com but opens kcb.co.ke.login-verify.example.'],
+  raised: false,
+  model: 'claude-opus-5-5',
+};
+
+describe('Check for scams', () => {
+  const check = async (user: Awaited<ReturnType<typeof openFirst>>['user']) => {
+    await user.click(await pane().findByRole('button', { name: 'Check for scams' }));
+    return within(await pane().findByRole('region', { name: 'Scam check' }));
+  };
+
+  it('says when nothing looks wrong, without calling the message safe', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const card = await check(user);
+    expect(card.getByRole('heading', { name: 'No warning signs found' })).toBeInTheDocument();
+    expect(card.getByText(/^An ordinary message from Wanjiru Kamau/)).toBeInTheDocument();
+    expect(card.getByText(/^Checked by Claude Opus 5\.5\./)).toHaveTextContent('AI can miss a scam and can doubt honest mail.');
+    expect(card.queryByRole('list')).not.toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Move to Junk' })).not.toBeInTheDocument();
+    expect(card.queryByText(/safe/i)).not.toBeInTheDocument();
+    expect(api.aiCalls).toEqual([{ method: 'aiCheckMessage', messageId: 'm1' }]);
+
+    await user.click(card.getByRole('button', { name: 'Close' }));
+    expect(pane().queryByRole('region', { name: 'Scam check' })).not.toBeInTheDocument();
+  });
+
+  it('warns of phishing with what the app found, what the AI noticed and what to do', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiCheckMessage').mockResolvedValue(PHISH);
+    const card = await check(user);
+    expect(card.getByRole('heading', { name: 'This looks like phishing' })).toBeInTheDocument();
+    expect(pane().getByRole('region', { name: 'Scam check' })).toHaveClass('ai-tools__card--high');
+    expect(card.getByText('It asks you to sign in on a page that isn’t the bank’s.')).toBeInTheDocument();
+    const list = (name: string) => within(card.getByRole('list', { name })).getAllByRole('listitem').map((li) => li.textContent);
+    expect(list('What Mocky Mail found')).toEqual(PHISH.found);
+    expect(list('What the AI noticed')).toEqual(PHISH.reasons);
+    expect(list('What to do')).toEqual(PHISH.advice);
+    expect(card.queryByText(/own checks found a warning sign/)).not.toBeInTheDocument();
+
+    // Move to Junk takes it out of the Inbox.
+    await user.click(card.getByRole('button', { name: 'Move to Junk' }));
+    expect(await screen.findByText('Marked as junk')).toBeInTheDocument();
+    await vi.waitFor(async () => {
+      expect((await rows()).queryByRole('button', { name: /Revised quotation/ })).not.toBeInTheDocument();
+    });
+  });
+
+  it('names each kind of danger, and falls back for one it doesn’t know', async () => {
+    const titles: [string, string][] = [
+      ['scam', 'This looks like a scam'],
+      ['impersonation', 'This looks like someone pretending to be someone else'],
+      ['malware', 'This may carry a harmful file'],
+      ['spam', 'This looks like junk mail'],
+      ['wire-fraud', 'This looks dangerous'],
+      ['none', 'This looks dangerous'],
+    ];
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const asked = vi.spyOn(api, 'aiCheckMessage');
+    for (const [kind, title] of titles) {
+      asked.mockResolvedValueOnce({ ...PHISH, kind });
+      const card = await check(user);
+      expect(card.getByRole('heading', { name: title })).toBeInTheDocument();
+      await user.click(card.getByRole('button', { name: 'Close' }));
+    }
+  });
+
+  it('says when the app’s own checks raised the verdict', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiCheckMessage').mockResolvedValue({
+      ...PHISH,
+      risk: 'medium',
+      kind: 'other',
+      summary: 'It looks like an ordinary invoice.',
+      reasons: [],
+      advice: [],
+      found: ['The attachment invoice.js is a program or script. Opening it can harm your computer.'],
+      raised: true,
+    });
+    const card = await check(user);
+    expect(card.getByRole('heading', { name: 'Be careful with this message' })).toBeInTheDocument();
+    expect(pane().getByRole('region', { name: 'Scam check' })).toHaveClass('ai-tools__card--medium');
+    expect(card.getByText(/own checks found a warning sign, so take care whatever the AI concluded/)).toBeInTheDocument();
+    expect(card.getAllByRole('list')).toHaveLength(1);
+    expect(card.getByRole('button', { name: 'Move to Junk' })).toBeInTheDocument();
+  });
+
+  it('shows what comes back as text, never as HTML', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const nasty = '<img src=x onerror=alert(1)><a href="https://evil.example">click</a>';
+    vi.spyOn(api, 'aiCheckMessage').mockResolvedValue({ ...PHISH, summary: nasty, reasons: [nasty], advice: [nasty], found: [nasty] });
+    await check(user);
+    const region = pane().getByRole('region', { name: 'Scam check' });
+    expect(region.querySelector('img, a')).toBeNull();
+    expect(within(region).getAllByText(nasty)).toHaveLength(4);
+  });
+
+  it('says it is checking, and drops a verdict for a message the reader left', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    const later = deferred<AiCheck>();
+    vi.spyOn(api, 'aiCheckMessage').mockReturnValueOnce(later.promise);
+    await user.click(await pane().findByRole('button', { name: 'Check for scams' }));
+    expect(pane().getByRole('status')).toHaveTextContent('Checking for scams…');
+    expect(pane().getByRole('button', { name: 'Check for scams' })).toBeDisabled();
+    expect(pane().getByRole('button', { name: 'Summarize' })).toBeDisabled();
+
+    await user.click((await rows()).getByRole('button', { name: /Lunch on Friday/ }));
+    await pane().findByRole('heading', { name: /Lunch on Friday/ });
+    later.resolve(PHISH);
+    await Promise.resolve();
+    expect(pane().queryByRole('region', { name: 'Scam check' })).not.toBeInTheDocument();
+    expect(pane().getByRole('button', { name: 'Check for scams' })).toBeEnabled();
+  });
+
+  it('explains a failure, tries again, and gives way to another AI answer', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    api.failNext('aiCheckMessage', { kind: 'connect', message: 'The AI’s answer couldn’t be read. Try again.' });
+    await user.click(await pane().findByRole('button', { name: 'Check for scams' }));
+    const alert = within(await pane().findByRole('alert'));
+    expect(alert.getByText('The AI’s answer couldn’t be read. Try again.')).toBeInTheDocument();
+    await user.click(alert.getByRole('button', { name: 'Try again' }));
+    expect(await pane().findByRole('region', { name: 'Scam check' })).toBeInTheDocument();
+    expect(pane().queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.aiCalls.filter((c) => c.method === 'aiCheckMessage')).toHaveLength(1);
+
+    await user.click(pane().getByRole('button', { name: 'Summarize' }));
+    expect(await pane().findByRole('region', { name: 'Summary' })).toBeInTheDocument();
+    expect(pane().queryByRole('region', { name: 'Scam check' })).not.toBeInTheDocument();
+  });
+
+  it('doesn’t offer Junk for mail already in Spam', async () => {
+    const { user, api } = await openFirst({ ai: { enabled: true } });
+    vi.spyOn(api, 'aiCheckMessage').mockResolvedValue(PHISH);
+    await user.click(pane().getByRole('button', { name: 'Junk' }));
+    await screen.findByText('Marked as junk');
+    await user.click(await accountFolders('Work').findByRole('button', { name: /^Spam/ }));
+    await user.click((await rows('Spam')).getByRole('button', { name: /Revised quotation/ }));
+    const card = await check(user);
+    expect(card.getByRole('heading', { name: 'This looks like phishing' })).toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Move to Junk' })).not.toBeInTheDocument();
+  });
+
+  it('flags a program attached, in the mock, as the engine would', async () => {
+    const { api } = await openFirst({ ai: { enabled: true } });
+    expect((await api.aiCheckMessage('m1')).risk).toBe('low');
+    await expect(api.aiCheckMessage('nope')).rejects.toMatchObject({ kind: 'not_found' });
   });
 });

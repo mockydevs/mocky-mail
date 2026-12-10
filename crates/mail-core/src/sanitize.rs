@@ -460,8 +460,9 @@ fn host_of(rest: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// The host a web link really goes to.
-fn link_host(href: &str) -> Option<String> {
+/// The host a web link really goes to (`http` and `https` only).
+#[must_use]
+pub fn link_host(href: &str) -> Option<String> {
     let lower = href.trim().to_lowercase();
     let rest = lower
         .strip_prefix("https://")
@@ -513,6 +514,17 @@ fn same_site(shown: &str, real: &str) -> bool {
     a == b || b.ends_with(&format!(".{a}")) || a.ends_with(&format!(".{b}"))
 }
 
+/// A link whose text is a web address on another site than the one it
+/// opens: the host shown, and the host it really goes to. The rule the
+/// reading pane warns by.
+#[must_use]
+pub fn misleading_link(href: &str, visible: &str) -> Option<(String, String)> {
+    match (link_host(href), shown_host(visible)) {
+        (Some(real), Some(claimed)) if !same_site(&claimed, &real) => Some((claimed, real)),
+        _ => None,
+    }
+}
+
 /// The title for a link: where it goes, with a warning first when the
 /// text shows a different web address.
 fn link_title(href: &str, visible: &str) -> Option<String> {
@@ -524,11 +536,11 @@ fn link_title(href: &str, visible: &str) -> Option<String> {
     if href.chars().count() > MAX_TITLE_URL {
         shown.push('…');
     }
-    match (link_host(href), shown_host(visible)) {
-        (Some(real), Some(claimed)) if !same_site(&claimed, &real) => Some(format!(
+    match misleading_link(href, visible) {
+        Some((_, real)) => Some(format!(
             "Link goes to {real}, not the address shown.\n{shown}"
         )),
-        _ => Some(shown),
+        None => Some(shown),
     }
 }
 
