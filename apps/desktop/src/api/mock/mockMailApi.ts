@@ -164,7 +164,7 @@ export const MOCK_ADMIN_CONSENT_URL =
 
 /** One request to in-app AI, as the mock received it. */
 export interface MockAiCall {
-  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply';
+  method: 'aiSummarize' | 'aiTranslate' | 'aiDraftReply' | 'aiCheckMessage';
   messageId: string | null;
   accountId?: string;
   language?: string;
@@ -2676,6 +2676,26 @@ export function createMockMailApi(options: MockOptions = {}): MockMailApi {
         const message = aiMessage(messageId);
         aiCalls.push({ method: 'aiTranslate', messageId, language });
         return aiAnswer(`${language === 'sw' ? 'Kiswahili' : 'English'}: ${message.text ?? message.preview}`);
+      }),
+
+    aiCheckMessage: (messageId) =>
+      run('aiCheckMessage', () => {
+        const message = aiMessage(messageId);
+        aiCalls.push({ method: 'aiCheckMessage', messageId });
+        const who = message.from?.name ?? message.from?.address ?? 'the sender';
+        // The mock's mail is honest, but for a program attached.
+        const program = message.attachments.find((a) => /.(exe|js|scr|bat)$/i.test(a.fileName));
+        const found = program ? [`The attachment ${program.fileName} is a program or script. Opening it can harm your computer.`] : [];
+        return {
+          risk: program ? 'medium' : 'low',
+          kind: program ? 'other' : 'none',
+          summary: `An ordinary message from ${who} about “${message.subject}”. Nothing in it asks for money, passwords or codes.`,
+          reasons: [],
+          advice: [],
+          found,
+          raised: program !== undefined,
+          model: ai.model,
+        };
       }),
 
     aiDraftReply: (target) =>

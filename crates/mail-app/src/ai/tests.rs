@@ -7,42 +7,42 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::*;
 use crate::assistant::tests::{Fixture, fixture};
 
-const KEY: &str = "sk-ant-api03-test-key-0123456789";
+pub(super) const KEY: &str = "sk-ant-api03-test-key-0123456789";
 
 /// One request the fake Anthropic received.
 #[derive(Debug, Clone)]
-struct Seen {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: Value,
+pub(super) struct Seen {
+    pub(super) method: String,
+    pub(super) path: String,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: Value,
 }
 
 impl Seen {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    fn system(&self) -> &str {
+    pub(super) fn system(&self) -> &str {
         self.body["system"].as_str().unwrap()
     }
 
-    fn user(&self) -> &str {
+    pub(super) fn user(&self) -> &str {
         self.body["messages"][0]["content"].as_str().unwrap()
     }
 }
 
 /// A fake api.anthropic.com answering with `answers` in turn (then 500).
-struct Fake {
-    url: String,
+pub(super) struct Fake {
+    pub(super) url: String,
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Fake {
-    fn seen(&self) -> Vec<Seen> {
+    pub(super) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -51,7 +51,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-async fn fake(answers: Vec<(u16, &'static str, Value)>) -> Fake {
+pub(super) async fn fake(answers: Vec<(u16, &'static str, Value)>) -> Fake {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -122,7 +122,7 @@ async fn fake(answers: Vec<(u16, &'static str, Value)>) -> Fake {
     Fake { url, seen }
 }
 
-fn text_answer(text: &str) -> Value {
+pub(super) fn text_answer(text: &str) -> Value {
     json!({
         "id": "msg_1",
         "type": "message",
@@ -137,11 +137,11 @@ fn text_answer(text: &str) -> Value {
     })
 }
 
-fn ok(text: &str) -> (u16, &'static str, Value) {
+pub(super) fn ok(text: &str) -> (u16, &'static str, Value) {
     (200, "", text_answer(text))
 }
 
-fn error(status: u16, kind: &str, message: &str) -> (u16, &'static str, Value) {
+pub(super) fn error(status: u16, kind: &str, message: &str) -> (u16, &'static str, Value) {
     (
         status,
         "",
@@ -150,7 +150,7 @@ fn error(status: u16, kind: &str, message: &str) -> (u16, &'static str, Value) {
 }
 
 /// The fixture with AI on, pointed at `fake`.
-fn turned_on(f: &Fixture, server: &Fake) {
+pub(super) fn turned_on(f: &Fixture, server: &Fake) {
     f.ctx
         .state
         .store
@@ -159,7 +159,7 @@ fn turned_on(f: &Fixture, server: &Fake) {
     save_ai_settings(&f.ctx, true, None, Some(KEY.into())).unwrap();
 }
 
-fn inbox(f: &Fixture) -> String {
+pub(super) fn inbox(f: &Fixture) -> String {
     f.ctx
         .state
         .store
@@ -193,7 +193,7 @@ fn folder(f: &Fixture, path: &str, role: FolderRole) -> String {
         .unwrap()
 }
 
-fn store(f: &Fixture, folder: &str, uid: u32, raw: &str) -> String {
+pub(super) fn store(f: &Fixture, folder: &str, uid: u32, raw: &str) -> String {
     let state = &f.ctx.state;
     let summary = mail_core::message::parse_summary(raw.as_bytes()).unwrap();
     let id = state
